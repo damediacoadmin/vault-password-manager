@@ -6,6 +6,7 @@ import Foundation
 
 setvbuf(stdout, nil, _IOLBF, 0)
 var clientName = "AI assistant"
+let sessionID = UUID().uuidString
 
 func send(_ obj: [String: Any]) {
     guard let d = try? JSONSerialization.data(withJSONObject: obj), let s = String(data: d, encoding: .utf8) else { return }
@@ -44,7 +45,7 @@ func askVault(site: String, reason: String) -> [String: Any] {
     withUnsafeMutableBytes(of: &addr.sun_path) { p in for (i, b) in bytes.enumerated() where i < p.count - 1 { p[i] = b } }
     let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
     guard ok == 0 else { return ["ok": false, "error": "Vault is not running on this Mac. Ask the user to open Vault."] }
-    let req: [String: String] = ["site": site, "reason": reason, "client": clientName]
+    let req: [String: String] = ["site": site, "reason": reason, "client": clientName, "session": sessionID]
     guard var d = try? JSONSerialization.data(withJSONObject: req) else { return ["ok": false, "error": "Bad request."] }
     d.append(0x0A)
     _ = d.withUnsafeBytes { write(fd, $0.baseAddress, d.count) }

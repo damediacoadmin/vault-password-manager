@@ -1,31 +1,43 @@
 // End-to-end test: link Chrome to the iPhone by QR code. The Debug Mac app in test mode plays
-// the iPhone (same ChromeLink code), against the real sync server, with throwaway test vaults.
+// the iPhone (same ChromeLink code), against a local worker, with throwaway test vaults.
 // Run: CFT="<Chrome for Testing binary>" node e2e/chrome_iphone_link_test.mjs
 import { chromium } from "playwright-core";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
+import { createSecureSite } from "./https_site.mjs";
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXT = `${ROOT}/chrome-extension`;
-const APP = `${ROOT}/build/dd/Build/Products/Debug/Vault.app/Contents/MacOS/Vault`;
+const LOCAL_SYNC = "http://127.0.0.1:8787/vault-sync/";
+const APP = `${ROOT}/build/security-audit-dd/Build/Products/Debug/Vault.app/Contents/MacOS/Vault`;
 const CFT = process.env.CFT;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (n, ok, x = "") => results.push(`${ok ? "PASS" : "FAIL"}  ${n}${x ? "  " + x : ""}`);
-const phone = (env) => execFileSync(APP, [], { env: { ...process.env, VAULT_TEST_MODE: "1", ...env }, timeout: 60000 }).toString();
+const phone = (env) => execFileSync(APP, [], { env: { ...process.env, VAULT_TEST_MODE: "1", VAULT_TEST_SYNC_URL: `${LOCAL_SYNC}v/`, ...env }, timeout: 60000 }).toString();
 
+const worker = await fetch(`${LOCAL_SYNC}link/${"0".repeat(32)}`).catch(() => null);
+if (!worker || worker.status !== 404) throw new Error("Start the local worker on port 8787 before this test.");
+const testExt = fs.mkdtempSync(path.join(os.tmpdir(), "vault-test-extension-"));
+fs.cpSync(EXT, testExt, { recursive: true });
+fs.writeFileSync(path.join(testExt, "local.js"), fs.readFileSync(path.join(testExt, "local.js"), "utf8")
+  .replace(/const SYNC = "[^"]+";/, `const SYNC = "${LOCAL_SYNC}";`));
+const manifest = JSON.parse(fs.readFileSync(path.join(testExt, "manifest.json"), "utf8"));
+manifest.host_permissions = [`${LOCAL_SYNC}*`];
+fs.writeFileSync(path.join(testExt, "manifest.json"), JSON.stringify(manifest));
 check("test vault uploaded to sync", /UPLOADED/.test(phone({ VAULT_TEST_SYNC: "1" })));
-const web = spawn("python3", ["-m", "http.server", "8766", "--bind", "127.0.0.1"], { cwd: `${ROOT}/e2e/site`, stdio: "ignore" });
+const web = await createSecureSite(8766);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "vault-profile-"));
 const ctx = await chromium.launchPersistentContext(profile, {
   executablePath: CFT, headless: false, viewport: { width: 1100, height: 760 },
-  args: ["--headless=new", `--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, "--host-resolver-rules=MAP *.test 127.0.0.1", "--no-first-run"],
+  args: ["--headless=new", `--disable-extensions-except=${testExt}`, `--load-extension=${testExt}`, "--host-resolver-rules=MAP *.test 127.0.0.1", "--ignore-certificate-errors", "--no-first-run"],
 });
 const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker");
 const extId = sw.url().split("/")[2];
-const site = (p) => `http://login.example.test:8766/${p}`;
+const site = (p) => `https://login.example.test:8766/${p}`;
 const menu = (pg) => pg.frameLocator('iframe[src*="menu.html"]');
 const unlockBtn = "button:has-text('Unlock'):not(:has-text('iPhone'))";
 
@@ -37,7 +49,12 @@ try {
   await pop.waitForSelector(".qr[data-link]");
   const link = await pop.getAttribute(".qr", "data-link");
   check("extension shows a link QR code", /^vault-link:[0-9a-f]{32}\.[A-Za-z0-9_-]{87}$/.test(link));
-  check("iPhone side reads the QR and sends the sealed key", /LINKED/.test(phone({ VAULT_TEST_LINK: link })));
+  const firstPhone = phone({ VAULT_TEST_LINK: link,
+    VAULT_TEST_BROWSER_CODE: (await pop.textContent('[aria-label="Chrome check code"]')).match(/([0-9A-F]{4}(?:-[0-9A-F]{4}){3})/)?.[1] || "" });
+  check("iPhone side reads the QR and sends the sealed key", /LINKED [0-9]{8}/.test(firstPhone));
+  await pop.waitForSelector('input[aria-label="Code shown in Vault on iPhone"]', { timeout: 15000 });
+  await pop.fill('input[aria-label="Code shown in Vault on iPhone"]', firstPhone.match(/LINKED ([0-9]{8})/)?.[1] || "");
+  await pop.click("text=Confirm link");
   await pop.waitForSelector("nav", { timeout: 15000 });
   check("Chrome linked, synced and unlocked", (await pop.textContent("#state")) === "Unlocked");
   check("vault key is not on disk", !JSON.stringify(await sw.evaluate(() => chrome.storage.local.get(null))).includes("lkey"));
@@ -76,7 +93,11 @@ try {
 
   await pop.click("footer button.caps"); await pop.click("text=Unlock with iPhone");
   await pop.waitForSelector(".qr[data-link]");
-  phone({ VAULT_TEST_LINK: await pop.getAttribute(".qr", "data-link") });
+  const secondPhone = phone({ VAULT_TEST_LINK: await pop.getAttribute(".qr", "data-link"),
+    VAULT_TEST_BROWSER_CODE: (await pop.textContent('[aria-label="Chrome check code"]')).match(/([0-9A-F]{4}(?:-[0-9A-F]{4}){3})/)?.[1] || "" });
+  await pop.waitForSelector('input[aria-label="Code shown in Vault on iPhone"]', { timeout: 15000 });
+  await pop.fill('input[aria-label="Code shown in Vault on iPhone"]', secondPhone.match(/LINKED ([0-9]{8})/)?.[1] || "");
+  await pop.click("text=Confirm link");
   await pop.waitForSelector("nav", { timeout: 15000 }).then(() => check("unlocks again by scanning with iPhone", true), () => check("unlocks again by scanning with iPhone", false));
 
   await pop.click("nav >> text=Search"); await pop.fill("main input.field", "other"); await sleep(500);
@@ -84,7 +105,9 @@ try {
   await pop.waitForSelector("text=Different site", { timeout: 5000 }).then(() => check("other-site password asks for master password", true), () => check("other-site password asks for master password", false));
 } catch (e) { check("no unexpected error", false, String(e).slice(0, 300)); }
 
-await ctx.close(); web.kill();
+await ctx.close(); await web.close();
 fs.rmSync(profile, { recursive: true, force: true });
+fs.rmSync(testExt, { recursive: true, force: true });
+phone({ VAULT_TEST_CLEANUP: "1" });
 console.log(results.join("\n"));
 process.exit(results.every((r) => r.startsWith("PASS")) ? 0 : 1);

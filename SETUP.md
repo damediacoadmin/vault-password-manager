@@ -94,6 +94,8 @@ open Vault.xcodeproj
 
 Let Xcode manage signing when it asks. Then create your vault on one device, write down the
 recovery code, turn on Sync in Settings, and on the other device choose Join a vault and scan its QR code.
+Enter the saved recovery code and choose a master password for that device. A master password alone
+cannot join a new device because the sync server does not publish a master-password wrap.
 
 ## 6. Turn on AutoFill
 
@@ -105,7 +107,9 @@ recovery code, turn on Sync in Settings, and on the other device choose Join a v
 1. In `chrome-extension/local.js`, set `SYNC` to `https://<your domain>/vault-sync/`.
 2. In `chrome-extension/manifest.json`, set `host_permissions` to `https://<your domain>/vault-sync/*`.
 3. In Chrome, open `chrome://extensions`, turn on Developer mode, click Load unpacked, and pick the `chrome-extension` folder.
-4. Click the Vault button in Chrome's toolbar, then Link with iPhone. On the iPhone, open Vault, Settings, Link Chrome, scan the code and confirm with Face ID.
+4. Click the Vault button in Chrome's toolbar, then Link with iPhone. On the iPhone, open Vault, Settings, Link Chrome, scan the QR, and enter the 16-character check code shown beside the QR in the Chrome popup. Confirm with Face ID. Type the eight-digit code shown on the iPhone into the Chrome popup.
+
+If an existing Chrome link asks to link again after a sync server update, repeat this QR flow.
 
 Prefer Chrome to use the Mac app instead? Choose Use Vault on this Mac. Keep the `key` in
 `manifest.json` so the extension ID matches the one in `Browser/main.swift` and `Mac/BrowserBroker.swift`.

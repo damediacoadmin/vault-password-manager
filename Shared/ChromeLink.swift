@@ -4,7 +4,8 @@ import CryptoKit
 /// Links the Vault Chrome extension to this vault by QR code.
 ///
 /// Chrome shows `vault-link:<channel>.<public key>`. This device scans it, and after Face ID seals
-/// the vault ID and vault key to that public key (ECDH P-256, HKDF-SHA256, AES-GCM) and drops the
+/// the vault ID, vault key, and local master-password envelope to that public key (ECDH P-256,
+/// HKDF-SHA256, AES-GCM) and drops the
 /// sealed box on the sync server's one-time hand-off channel. Only the waiting browser holds the
 /// matching private key, so the server never sees what is inside. Chrome then downloads the
 /// already-encrypted vault from sync and opens it itself.
@@ -26,21 +27,44 @@ enum ChromeLink {
     }
 
     enum LinkError: LocalizedError {
-        case syncOff, locked, server
+        case syncOff, locked, server, browserCode
         var errorDescription: String? {
             switch self {
             case .syncOff: return "Turn on Sync first, so Chrome can download your vault."
             case .locked: return "Unlock Vault first."
             case .server: return "Could not reach the sync server. Check your connection and try again."
+            case .browserCode: return "That code does not match the Vault Chrome popup. Scan its QR code again."
             }
         }
     }
 
+    /// Code shown only by the sending device. Chrome requires the user to type it
+    /// before accepting a hand-off, so reading the public QR is not enough to link.
+    static func confirmationCode(channel: String, browserKey: Data, senderKey: Data) -> String {
+        let transcript = Data("vault-link-confirm-v1".utf8) + Data(channel.utf8) + browserKey + senderKey
+        let digest = SHA256.hash(data: transcript)
+        let number = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } % 100_000_000
+        return String(format: "%08u", number)
+    }
+
+    /// The browser shows this 64-bit check code next to its QR. The phone requires it
+    /// before sending key material, so a different QR cannot be accepted silently.
+    static func browserCode(_ r: Request) -> String {
+        let transcript = Data("vault-link-browser-check-v1".utf8) + Data(r.channel.utf8) + r.browserKey
+        let digest = SHA256.hash(data: transcript)
+        let hex = digest.prefix(8).map { String(format: "%02X", $0) }.joined()
+        return stride(from: 0, to: hex.count, by: 4).map { i in
+            String(hex[hex.index(hex.startIndex, offsetBy: i)..<hex.index(hex.startIndex, offsetBy: i + 4)])
+        }.joined(separator: "-")
+    }
+
     @MainActor
-    static func send(_ r: Request, store: VaultStore, deviceName: String) async throws {
+    static func send(_ r: Request, browserCode: String, store: VaultStore, deviceName: String) async throws -> String {
+        guard browserCode.uppercased().filter(\.isHexDigit) == Self.browserCode(r).filter(\.isHexDigit) else { throw LinkError.browserCode }
         guard TestMode.isOn || (Sync.configured && UserDefaults.standard.bool(forKey: "syncEnabled")) else { throw LinkError.syncOff }
         guard let k = store.syncKey else { throw LinkError.locked }
-        let body: [String: Any] = ["v": 1, "id": Sync.vaultID(k), "key": k.withUnsafeBytes { Data($0) }.base64EncodedString(), "from": deviceName]
+        let envelope = try JSONEncoder.vault.encode(store.portableEnvelope()).base64EncodedString()
+        let body: [String: Any] = ["v": 1, "id": Sync.vaultID(k), "key": k.withUnsafeBytes { Data($0) }.base64EncodedString(), "envelope": envelope, "from": deviceName]
         var json = try JSONSerialization.data(withJSONObject: body)
         defer { json.resetBytes(in: 0..<json.count) }
         let browser = try P256.KeyAgreement.PublicKey(x963Representation: r.browserKey)
@@ -56,6 +80,7 @@ enum ChromeLink {
                                                                    "box": box.base64EncodedString()])
         let (_, resp) = try await URLSession.shared.data(for: req)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw LinkError.server }
+        return confirmationCode(channel: r.channel, browserKey: r.browserKey, senderKey: mine.publicKey.x963Representation)
     }
 }
 

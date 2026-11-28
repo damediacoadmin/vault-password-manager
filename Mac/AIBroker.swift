@@ -9,10 +9,11 @@ import Security
 /// (or the Mac password). There is no way to list or export the vault through here.
 @MainActor
 final class AIBroker: ObservableObject {
+    private struct GrantKey: Hashable { let host: String; let session: String }
     struct Grant { let host: String; let until: Date; var minutesLeft: Int { max(0, Int(until.timeIntervalSinceNow / 60.0 + 0.99)) } }
     struct Pending: Identifiable { let id = UUID(); let client: String; let site: String; let reason: String; let item: VaultItem? ; let event: AIEvent }
 
-    @Published private(set) var grants: [String: Date] = [:]
+    @Published private var grants: [GrantKey: Date] = [:]
     @Published var pending: Pending?
     @Published var enabled = TestMode.isOn ? true : UserDefaults.standard.object(forKey: "aiEnabled") as? Bool ?? true
 
@@ -21,6 +22,9 @@ final class AIBroker: ObservableObject {
     private var panel: NSPanel?
     private var decide: ((AIEvent.Result) -> Void)?
     private var recent: [Date] = []
+    #if DEBUG
+    private var testGrantApprovals = 0
+    #endif
 
     static let hourlyLimit = 10
     static var socketPath: String {
@@ -29,7 +33,11 @@ final class AIBroker: ObservableObject {
 
     init(store: VaultStore) { self.store = store }
 
-    var activeGrants: [Grant] { grants.filter { $0.value > Date() }.map { Grant(host: $0.key, until: $0.value) }.sorted { $0.host < $1.host } }
+    var activeGrants: [Grant] {
+        var sites: [String: Date] = [:]
+        for (key, until) in grants where until > Date() { sites[key.host] = max(sites[key.host] ?? .distantPast, until) }
+        return sites.map { Grant(host: $0.key, until: $0.value) }.sorted { $0.host < $1.host }
+    }
     var requestsThisHour: Int { recent.filter { $0 > Date().addingTimeInterval(-3600) }.count }
 
     func setEnabled(_ on: Bool) {
@@ -38,7 +46,7 @@ final class AIBroker: ObservableObject {
         if !on { grants.removeAll() }
     }
 
-    func revoke(_ host: String) { grants[host] = nil }
+    func revoke(_ host: String) { grants = grants.filter { $0.key.host != host } }
 
     func start() {
         server = SocketServer(path: Self.socketPath, helper: PeerCheck.helperID("mcp")) { [weak self] req in
@@ -67,6 +75,9 @@ final class AIBroker: ObservableObject {
         guard store.state != .empty else { return ["ok": false, "error": "Vault is not set up on this Mac yet."] }
         guard enabled else { return finish(.blocked, ["ok": false, "error": "Claude access is turned off in Vault."]) }
         guard let host = Domain.host(from: site) else { return finish(.notFound, ["ok": false, "error": "Ask for a website, for example github.com."]) }
+        guard let session = req["session"], UUID(uuidString: session) != nil else {
+            return finish(.blocked, ["ok": false, "error": "Reconnect the AI assistant to Vault."])
+        }
         recent.append(Date())
         guard requestsThisHour <= Self.hourlyLimit else {
             setEnabled(false)
@@ -75,7 +86,8 @@ final class AIBroker: ObservableObject {
 
         let wasLocked = store.state != .unlocked
         // A live 15-minute grant for this site skips the card but still needs the vault open.
-        if let until = grants[Domain.base(host)], until > Date(), !wasLocked, let item = match(host) {
+        let grantKey = GrantKey(host: host, session: session)
+        if let until = grants[grantKey], until > Date(), !wasLocked, let item = match(host) {
             return finish(.allowedWindow, credential(item))
         }
 
@@ -102,7 +114,7 @@ final class AIBroker: ObservableObject {
             if wasLocked { store.lock() }
             return r
         }
-        if choice == .allowedWindow { grants[Domain.base(host)] = Date().addingTimeInterval(15 * 60) }
+        if choice == .allowedWindow { grants[grantKey] = Date().addingTimeInterval(15 * 60) }
         let body = finish(choice, credential(found))
         if wasLocked { store.lock() }
         return body
@@ -140,6 +152,9 @@ final class AIBroker: ObservableObject {
             switch ProcessInfo.processInfo.environment["VAULT_TEST_AI_ANSWER"] {
             case "once": return .allowedOnce
             case "window": return .allowedWindow
+            case "window-once":
+                testGrantApprovals += 1
+                return testGrantApprovals == 1 ? .allowedWindow : .denied
             default: return .denied
             }
         }
@@ -265,6 +280,8 @@ final class SocketServer: @unchecked Sendable {
 
     private func serve(_ c: Int32) {
         defer { close(c) }
+        var noSigpipe: Int32 = 1
+        guard setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSigpipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return }
         var tv = timeval(tv_sec: 180, tv_usec: 0)
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         guard PeerCheck.isTrusted(c, requirement: requirement) else {

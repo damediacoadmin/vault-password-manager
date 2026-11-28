@@ -23,9 +23,9 @@ enum CredentialIdentities {
                         identities.append(ASPasswordCredentialIdentity(serviceIdentifier: sid, user: it.username, recordIdentifier: it.id.uuidString))
                     }
                 }
-                // Register the exact host and the main domain, so sign-in pages on other
-                // subdomains (accounts.google.com for google.com) still suggest the login.
-                let hosts = Array(Set(it.urls.compactMap(Domain.host(from:)).flatMap { [$0, Domain.base($0)] }))
+                // Register only saved hosts. A parent guessed from a subdomain can be a
+                // shared hosting suffix and expose a tenant's identity to another tenant.
+                let hosts = Array(Set(it.urls.compactMap(Domain.host(from:))))
                 for host in hosts {
                     let sid = ASCredentialServiceIdentifier(identifier: host, type: .domain)
                     let p = ASPasswordCredentialIdentity(serviceIdentifier: sid, user: it.username, recordIdentifier: it.id.uuidString)
@@ -45,7 +45,7 @@ enum CredentialIdentities {
     static func bump(_ it: VaultItem) {
         let store = ASCredentialIdentityStore.shared
         let rank = Int(Date().timeIntervalSince1970 / 60)
-        let hosts = Array(Set(it.urls.compactMap(Domain.host(from:)).flatMap { [$0, Domain.base($0)] }))
+        let hosts = Array(Set(it.urls.compactMap(Domain.host(from:))))
         let ids: [any ASCredentialIdentity] = hosts.map { h in
             let p = ASPasswordCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: h, type: .domain),
                                                  user: it.username, recordIdentifier: it.id.uuidString)

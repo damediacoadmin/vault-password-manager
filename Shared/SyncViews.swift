@@ -2,7 +2,7 @@ import SwiftUI
 import CoreImage
 import CoreImage.CIFilterBuiltins
 
-/// QR code drawn on the device. It carries only the sync code; joining still needs the master password.
+/// QR code drawn on the device. It carries only the sync code; joining also needs the recovery code.
 struct QRCodeImage: View {
     let text: String
     var body: some View {
@@ -84,7 +84,7 @@ struct SyncPanel: View {
                                 Eyebrow("Sync code for your other device")
                                 Text(code).font(.mono(15, .medium)).foregroundStyle(Ink.amber).textSelection(.enabled)
                                 QRCodeImage(text: JoinLink.make(code)).frame(width: 180, height: 180).padding(.vertical, 6)
-                                Text("On the other device, choose Join a vault, then scan this QR code or type the code, and enter your master password.")
+                                Text("On the other device, choose Join a vault, then scan this QR code or type the code, and enter your saved recovery code.")
                                     .font(.plex(12)).foregroundStyle(Ink.muted)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).padding(16)
@@ -134,6 +134,7 @@ struct JoinVaultView: View {
     var sync: Sync?
     var done: () -> Void
     @State private var code = ""
+    @State private var recovery = ""
     @State private var master = ""
     @State private var working = false
     @State private var error: String?
@@ -143,19 +144,20 @@ struct JoinVaultView: View {
         VStack(alignment: .leading, spacing: 14) {
             Eyebrow("Join a vault")
             Text("Use the same vault on this device.").font(.plex(24, .semibold)).foregroundStyle(Ink.text)
-            Text("Scan the QR code or type the sync code shown in Settings on your other device, then enter your master password. Anything already on this device is merged in.")
+            Text("Scan the QR code or type the sync code shown in Settings on your other device. Enter the recovery code saved when you set up Vault, then choose a master password for this device. Anything already on this device is merged in.")
                 .font(.plex(14)).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
             #if os(iOS) && VAULT_APP
             Button("Scan QR code from your other device") { scanning = true }
                 .buttonStyle(InkButtonStyle(kind: .accentOutline))
             #endif
             field("Sync code", $code, secure: false)
-            field("Master password", $master, secure: true)
+            field("Saved recovery code", $recovery, secure: true)
+            field("Master password for this device", $master, secure: true)
             if let error { Text(error).font(.plex(13)).foregroundStyle(Ink.red) }
             HStack(spacing: 8) {
                 Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary))
                 Button(working ? "Joining..." : "Join") { join() }.buttonStyle(InkButtonStyle(kind: .primary))
-                    .disabled(working || master.isEmpty || code.filter(\.isHexDigit).count != 32)
+                    .disabled(working || master.isEmpty || recovery.isEmpty || code.filter(\.isHexDigit).count != 32)
             }
             Spacer(minLength: 0)
         }
@@ -189,12 +191,12 @@ struct JoinVaultView: View {
 
     private func join() {
         working = true; error = nil
-        let pw = master
+        let pw = master, rc = recovery
         Task {
             do {
-                try await Sync.join(code: code, master: pw, store: store, useBiometrics: true)
+                try await Sync.join(code: code, recoveryCode: rc, master: pw, store: store, useBiometrics: true)
                 sync?.setEnabled(true)
-                master = ""
+                master = ""; recovery = ""
                 done()
             } catch { self.error = error.localizedDescription }
             working = false
@@ -249,7 +251,8 @@ struct LinkChromeView: View {
     var done: () -> Void
     @State private var request: ChromeLink.Request?
     @State private var working = false
-    @State private var linked = false
+    @State private var browserCode = ""
+    @State private var confirmationCode: String?
     @State private var error: String?
 
     var body: some View {
@@ -257,22 +260,30 @@ struct LinkChromeView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack { Eyebrow("Link Chrome"); Spacer(); CapsButton("Close", color: Ink.text, action: done) }
                 Spacer()
-                Text(linked ? "Chrome is linked." : "Link Chrome to your vault?")
+                Text(confirmationCode == nil ? "Link Chrome to your vault?" : "Confirm in Chrome")
                     .font(.plex(30, .semibold, relativeTo: .largeTitle)).foregroundStyle(Ink.text)
-                Text(linked ? "Chrome now fills, saves and syncs your logins. You can unlink it from the Vault button in Chrome."
-                            : "Chrome gets its own end-to-end encrypted copy of your logins and keeps it in sync. The sync server never sees your passwords.")
+                Text(confirmationCode == nil
+                     ? "Chrome gets its own end-to-end encrypted copy of your logins and keeps it in sync. The sync server never sees your passwords."
+                     : "Type this code into the Vault popup in Chrome. Chrome will not link until you enter it there.")
                     .font(.plex(16)).foregroundStyle(Ink.mid).padding(.top, 10).fixedSize(horizontal: false, vertical: true)
-                if !linked {
-                    Text("Only continue if you just clicked Link with iPhone in Chrome yourself.")
+                if let confirmationCode {
+                    Text(confirmationCode).font(.mono(32, .medium)).foregroundStyle(Ink.amber)
+                        .tracking(3).padding(.top, 20).accessibilityLabel("Chrome confirmation code \(confirmationCode)")
+                } else {
+                    Text("Type the check code shown beside the QR in the Vault Chrome extension popup. Never use a code shown by a website.")
                         .font(.plex(14)).foregroundStyle(Ink.amber).padding(.top, 14).fixedSize(horizontal: false, vertical: true)
+                    TextField("Code from Chrome", text: $browserCode)
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Check code shown in Vault Chrome extension")
+                        .padding(.top, 16)
                 }
                 if let error { Text(error).font(.plex(14)).foregroundStyle(Ink.red).padding(.top, 12) }
                 Spacer()
-                if linked {
+                if confirmationCode != nil {
                     Button("Done", action: done).buttonStyle(InkButtonStyle(kind: .primary, height: 52))
                 } else {
                     Button(working ? "Linking..." : "Link with \(VaultCrypto.biometryName())") { link(request) }
-                        .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(working)
+                        .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(working || browserCode.filter(\.isHexDigit).count != 16)
                     Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary, height: 52)).padding(.top, 10)
                 }
             }
@@ -289,6 +300,8 @@ struct LinkChromeView: View {
     }
 
     private func link(_ r: ChromeLink.Request) {
+        guard browserCode.uppercased().filter(\.isHexDigit) == ChromeLink.browserCode(r).filter(\.isHexDigit)
+        else { error = ChromeLink.LinkError.browserCode.localizedDescription; return }
         working = true; error = nil
         Task {
             do {
@@ -297,8 +310,7 @@ struct LinkChromeView: View {
                     ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
                 guard try await ctx.evaluatePolicy(policy, localizedReason: "link Chrome to your vault") else { throw VaultError.cancelled }
                 await sync.syncNow()
-                try await ChromeLink.send(r, store: store, deviceName: "iPhone")
-                linked = true
+                confirmationCode = try await ChromeLink.send(r, browserCode: browserCode, store: store, deviceName: "iPhone")
             } catch VaultError.cancelled {
             } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel {
             } catch { self.error = error.localizedDescription }
