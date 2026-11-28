@@ -251,6 +251,7 @@ struct LinkChromeView: View {
     var done: () -> Void
     @State private var request: ChromeLink.Request?
     @State private var working = false
+    @State private var browserCode = ""
     @State private var confirmationCode: String?
     @State private var error: String?
 
@@ -269,8 +270,12 @@ struct LinkChromeView: View {
                     Text(confirmationCode).font(.mono(32, .medium)).foregroundStyle(Ink.amber)
                         .tracking(3).padding(.top, 20).accessibilityLabel("Chrome confirmation code \(confirmationCode)")
                 } else {
-                    Text("Only continue if you just clicked Link with iPhone in Chrome yourself.")
+                    Text("Type the check code shown beside the QR in the Vault Chrome extension popup. Never use a code shown by a website.")
                         .font(.plex(14)).foregroundStyle(Ink.amber).padding(.top, 14).fixedSize(horizontal: false, vertical: true)
+                    TextField("Code from Chrome", text: $browserCode)
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Check code shown in Vault Chrome extension")
+                        .padding(.top, 16)
                 }
                 if let error { Text(error).font(.plex(14)).foregroundStyle(Ink.red).padding(.top, 12) }
                 Spacer()
@@ -278,7 +283,7 @@ struct LinkChromeView: View {
                     Button("Done", action: done).buttonStyle(InkButtonStyle(kind: .primary, height: 52))
                 } else {
                     Button(working ? "Linking..." : "Link with \(VaultCrypto.biometryName())") { link(request) }
-                        .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(working)
+                        .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(working || browserCode.filter(\.isHexDigit).count != 16)
                     Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary, height: 52)).padding(.top, 10)
                 }
             }
@@ -295,6 +300,8 @@ struct LinkChromeView: View {
     }
 
     private func link(_ r: ChromeLink.Request) {
+        guard browserCode.uppercased().filter(\.isHexDigit) == ChromeLink.browserCode(r).filter(\.isHexDigit)
+        else { error = ChromeLink.LinkError.browserCode.localizedDescription; return }
         working = true; error = nil
         Task {
             do {
@@ -303,7 +310,7 @@ struct LinkChromeView: View {
                     ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
                 guard try await ctx.evaluatePolicy(policy, localizedReason: "link Chrome to your vault") else { throw VaultError.cancelled }
                 await sync.syncNow()
-                confirmationCode = try await ChromeLink.send(r, store: store, deviceName: "iPhone")
+                confirmationCode = try await ChromeLink.send(r, browserCode: browserCode, store: store, deviceName: "iPhone")
             } catch VaultError.cancelled {
             } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel {
             } catch { self.error = error.localizedDescription }

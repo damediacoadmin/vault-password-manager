@@ -19,7 +19,7 @@ enum TestSeed {
                 print("JOINED \(Sync.vaultID(store.syncKey!))") }; return
         }
         if let link = env["VAULT_TEST_LINK"] { act { try store.unlock(master: master); guard let r = ChromeLink.parse(link) else { throw VaultError.corrupt }
-            let code = try await ChromeLink.send(r, store: store, deviceName: "Test iPhone"); print("LINKED \(code)") }; return }
+            let code = try await ChromeLink.send(r, browserCode: env["VAULT_TEST_BROWSER_CODE"] ?? "", store: store, deviceName: "Test iPhone"); print("LINKED \(code)") }; return }
         if env["VAULT_TEST_PULL"] == "1" { act { try store.unlock(master: master); try await dump(store) }; return }
         store.eraseEverything()
         VaultKeychain.delete("browserPairs")

@@ -2,6 +2,7 @@
 // the confirmation code. No production sync address or real vault is used.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +31,43 @@ assert.equal(health?.status, 404, "start npx wrangler dev --local --port 8787 fi
 try {
   assert.match(phone({ VAULT_TEST_SYNC: "1" }), /UPLOADED [a-f0-9]{32}/);
   const request = await Local.linkStart();
-  const sent = phone({ VAULT_TEST_LINK: request.text });
+  const fakePair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+  const fakePub = new Uint8Array(await crypto.subtle.exportKey("raw", fakePair.publicKey));
+  let fakeChannel;
+  do { fakeChannel = randomBytes(16).toString("hex"); }
+  while ((await Local.browserCheckCode(fakeChannel, fakePub)) === request.browserCode);
+  const fakeQR = `vault-link:${fakeChannel}.${Buffer.from(fakePub).toString("base64url")}`;
+  const fakeAttempt = phone({ VAULT_TEST_LINK: fakeQR, VAULT_TEST_BROWSER_CODE: request.browserCode });
+  const fakeBox = await fetch(`${sync}link/${fakeChannel}`);
+  if (fakeBox.ok) {
+    // Before the fix, the fake QR's private key opened the phone's box and the synced vault.
+    const { pub, box } = await fakeBox.json();
+    const phonePub = await crypto.subtle.importKey("raw", Buffer.from(pub, "base64"),
+      { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: phonePub }, fakePair.privateKey, 256);
+    const hkdf = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveBits"]);
+    const linkRaw = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256",
+      salt: new TextEncoder().encode("vault-link-v1"), info: new TextEncoder().encode(fakeChannel) }, hkdf, 256);
+    const linkKey = await crypto.subtle.importKey("raw", linkRaw, "AES-GCM", false, ["decrypt"]);
+    const combined = Buffer.from(box, "base64");
+    const message = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM",
+      iv: combined.subarray(0, 12), additionalData: new TextEncoder().encode("link") }, linkKey, combined.subarray(12))));
+    const raw = Buffer.from(message.key, "base64");
+    const authKey = await crypto.subtle.importKey("raw", raw, "HKDF", false, ["deriveBits"]);
+    const token = Buffer.from(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256",
+      salt: new Uint8Array(0), info: new TextEncoder().encode("vault-sync-auth-v1") }, authKey, 256)).toString("hex");
+    const vault = await fetch(`${sync}v/${message.id}`, { headers: { authorization: `Bearer ${token}` } });
+    const sealed = Buffer.from((await vault.json()).payload, "base64");
+    const vaultKey = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+    const opened = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM",
+      iv: sealed.subarray(0, 12), additionalData: new TextEncoder().encode("vault-v1") }, vaultKey, sealed.subarray(12))));
+    assert.equal(opened.items[0].password, "harbor-Tangle-7-velvet-Orbit");
+    console.log("Pre-fix fake QR decrypted the synthetic vault password");
+  }
+  assert.match(fakeAttempt, /ERROR/);
+  assert.equal(fakeBox.status, 404,
+    "a QR with a different Chrome check code must never receive the vault key");
+  const sent = phone({ VAULT_TEST_LINK: request.text, VAULT_TEST_BROWSER_CODE: request.browserCode });
   const code = sent.match(/LINKED ([0-9]{8})/)?.[1];
   assert(code, `Swift sender did not return a confirmation code: ${sent}`);
   assert.equal((await Local.linkPoll()).code, "confirm");

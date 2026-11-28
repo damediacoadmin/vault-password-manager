@@ -7,7 +7,8 @@ Chrome local storage. The decrypted key stays in Chrome session storage while un
 
 ## Two ways to connect
 - **Link with iPhone (recommended):** click Link with iPhone in the extension, then in Vault on the
-  iPhone open Settings, Link Chrome, scan the QR code, and type the code shown on your iPhone into Chrome.
+  iPhone open Settings, Link Chrome, scan the QR code, type the 16-character code shown in the Chrome
+  popup on your phone before Face ID, then type the code shown on your iPhone into Chrome.
   Chrome keeps its own end-to-end encrypted copy of the vault in sync and does not need the Mac app.
   The server stores only the recovery-code wrap. Chrome gets its master-password wrap inside the
   encrypted phone handoff, never from the sync endpoint.

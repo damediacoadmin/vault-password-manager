@@ -40,6 +40,11 @@ export async function linkConfirmationCode(channel, browserPub, senderPub) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", transcript));
   return String(new DataView(digest.buffer).getUint32(0) % 100_000_000).padStart(8, "0");
 }
+export async function browserCheckCode(channel, browserPub) {
+  const transcript = new Uint8Array([...enc.encode("vault-link-browser-check-v1"), ...enc.encode(channel), ...browserPub]);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", transcript));
+  return hex(digest.subarray(0, 8)).toUpperCase().match(/.{4}/g).join("-");
+}
 
 async function unwrapWithMaster(envelopeB64, master) {
   const env = JSON.parse(dec.decode(unb64(envelopeB64)));
@@ -172,7 +177,8 @@ export async function linkStart() {
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
   const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
   link = { channel: hex(rand(16)), priv: pair.privateKey, pub, at: Date.now() };
-  return { ok: true, text: `vault-link:${link.channel}.${b64url(pub)}` };
+  return { ok: true, text: `vault-link:${link.channel}.${b64url(pub)}`,
+    browserCode: await browserCheckCode(link.channel, pub) };
 }
 
 export async function linkPoll() {

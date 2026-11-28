@@ -49,7 +49,8 @@ try {
   await pop.waitForSelector(".qr[data-link]");
   const link = await pop.getAttribute(".qr", "data-link");
   check("extension shows a link QR code", /^vault-link:[0-9a-f]{32}\.[A-Za-z0-9_-]{87}$/.test(link));
-  const firstPhone = phone({ VAULT_TEST_LINK: link });
+  const firstPhone = phone({ VAULT_TEST_LINK: link,
+    VAULT_TEST_BROWSER_CODE: (await pop.textContent('[aria-label="Chrome check code"]')).match(/([0-9A-F]{4}(?:-[0-9A-F]{4}){3})/)?.[1] || "" });
   check("iPhone side reads the QR and sends the sealed key", /LINKED [0-9]{8}/.test(firstPhone));
   await pop.waitForSelector('input[aria-label="Code shown in Vault on iPhone"]', { timeout: 15000 });
   await pop.fill('input[aria-label="Code shown in Vault on iPhone"]', firstPhone.match(/LINKED ([0-9]{8})/)?.[1] || "");
@@ -92,7 +93,8 @@ try {
 
   await pop.click("footer button.caps"); await pop.click("text=Unlock with iPhone");
   await pop.waitForSelector(".qr[data-link]");
-  const secondPhone = phone({ VAULT_TEST_LINK: await pop.getAttribute(".qr", "data-link") });
+  const secondPhone = phone({ VAULT_TEST_LINK: await pop.getAttribute(".qr", "data-link"),
+    VAULT_TEST_BROWSER_CODE: (await pop.textContent('[aria-label="Chrome check code"]')).match(/([0-9A-F]{4}(?:-[0-9A-F]{4}){3})/)?.[1] || "" });
   await pop.waitForSelector('input[aria-label="Code shown in Vault on iPhone"]', { timeout: 15000 });
   await pop.fill('input[aria-label="Code shown in Vault on iPhone"]', secondPhone.match(/LINKED ([0-9]{8})/)?.[1] || "");
   await pop.click("text=Confirm link");

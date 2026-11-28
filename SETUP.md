@@ -107,7 +107,7 @@ cannot join a new device because the sync server does not publish a master-passw
 1. In `chrome-extension/local.js`, set `SYNC` to `https://<your domain>/vault-sync/`.
 2. In `chrome-extension/manifest.json`, set `host_permissions` to `https://<your domain>/vault-sync/*`.
 3. In Chrome, open `chrome://extensions`, turn on Developer mode, click Load unpacked, and pick the `chrome-extension` folder.
-4. Click the Vault button in Chrome's toolbar, then Link with iPhone. On the iPhone, open Vault, Settings, Link Chrome, scan the code and confirm with Face ID. Type the eight-digit code shown on the iPhone into the Chrome popup.
+4. Click the Vault button in Chrome's toolbar, then Link with iPhone. On the iPhone, open Vault, Settings, Link Chrome, scan the QR, and enter the 16-character check code shown beside the QR in the Chrome popup. Confirm with Face ID. Type the eight-digit code shown on the iPhone into the Chrome popup.
 
 If an existing Chrome link asks to link again after a sync server update, repeat this QR flow.
 

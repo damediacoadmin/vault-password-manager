@@ -45,15 +45,17 @@ async function qrScreen(purpose) {
   setState(purpose === "unlock" ? "Locked" : "Linking");
   clearTimers();
   const box = h("div", { class: "qr", role: "img", "aria-label": "QR code to scan with Vault on your iPhone" });
+  const browserCode = h("p", { class: "mid", style: "margin:10px 0 0;font-size:15px", "aria-label": "Chrome check code" });
   const note = h("p", { class: "mid", style: "margin:12px 0 0;font-size:13px", "aria-live": "polite" }, "Waiting for your iPhone…");
   const back = h("button", { class: "btn", style: "margin-top:12px", onclick: () => { clearTimers(); start(); } }, "Back");
   app.replaceChildren(h("main", {}, h("div", { class: "hero" },
     h("h1", {}, purpose === "unlock" ? "Unlock with iPhone" : "Scan with your iPhone"),
     h("p", {}, "On your iPhone open Vault, go to Settings, tap Link Chrome, and scan this code."),
-    box, note, back)));
+    box, browserCode, note, back)));
   const r = await send({ type: "link-start" });
   if (!r.ok) { note.textContent = r.error || "Could not make a code."; note.className = "red"; return; }
   drawQR(box, r.text);
+  browserCode.textContent = `Type this check code on your iPhone before Face ID: ${r.browserCode}`;
   let busy = false;
   timers.push(setInterval(async () => {
     if (busy) return; busy = true;
@@ -63,6 +65,7 @@ async function qrScreen(purpose) {
     if (p.code === "confirm") {
       clearTimers();
       box.hidden = true;
+      browserCode.hidden = true;
       note.textContent = "Enter the 8-digit code shown in Vault on your iPhone. If Vault did not show a code, cancel and scan a new QR code.";
       const code = h("input", { class: "field", type: "text", inputmode: "numeric", autocomplete: "one-time-code",
         maxlength: "8", placeholder: "Code from iPhone", "aria-label": "Code shown in Vault on iPhone" });

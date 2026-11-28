@@ -46,6 +46,8 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(ChromeLink.confirmationCode(channel: "0123456789abcdef0123456789abcdef",
                                                     browserKey: Data(repeating: 1, count: 65),
                                                     senderKey: Data(repeating: 2, count: 65)), "84562284")
+        XCTAssertEqual(ChromeLink.browserCode(.init(channel: "0123456789abcdef0123456789abcdef",
+                                                     browserKey: Data(repeating: 1, count: 65))), "8DF5-A370-3885-9DE1")
     }
 
     func testDomainMatchingBlocksLookalikes() {

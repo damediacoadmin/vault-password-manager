@@ -27,12 +27,13 @@ enum ChromeLink {
     }
 
     enum LinkError: LocalizedError {
-        case syncOff, locked, server
+        case syncOff, locked, server, browserCode
         var errorDescription: String? {
             switch self {
             case .syncOff: return "Turn on Sync first, so Chrome can download your vault."
             case .locked: return "Unlock Vault first."
             case .server: return "Could not reach the sync server. Check your connection and try again."
+            case .browserCode: return "That code does not match the Vault Chrome popup. Scan its QR code again."
             }
         }
     }
@@ -46,8 +47,20 @@ enum ChromeLink {
         return String(format: "%08u", number)
     }
 
+    /// The browser shows this 64-bit check code next to its QR. The phone requires it
+    /// before sending key material, so a different QR cannot be accepted silently.
+    static func browserCode(_ r: Request) -> String {
+        let transcript = Data("vault-link-browser-check-v1".utf8) + Data(r.channel.utf8) + r.browserKey
+        let digest = SHA256.hash(data: transcript)
+        let hex = digest.prefix(8).map { String(format: "%02X", $0) }.joined()
+        return stride(from: 0, to: hex.count, by: 4).map { i in
+            String(hex[hex.index(hex.startIndex, offsetBy: i)..<hex.index(hex.startIndex, offsetBy: i + 4)])
+        }.joined(separator: "-")
+    }
+
     @MainActor
-    static func send(_ r: Request, store: VaultStore, deviceName: String) async throws -> String {
+    static func send(_ r: Request, browserCode: String, store: VaultStore, deviceName: String) async throws -> String {
+        guard browserCode.uppercased().filter(\.isHexDigit) == Self.browserCode(r).filter(\.isHexDigit) else { throw LinkError.browserCode }
         guard TestMode.isOn || (Sync.configured && UserDefaults.standard.bool(forKey: "syncEnabled")) else { throw LinkError.syncOff }
         guard let k = store.syncKey else { throw LinkError.locked }
         let envelope = try JSONEncoder.vault.encode(store.portableEnvelope()).base64EncodedString()
