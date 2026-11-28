@@ -244,6 +244,7 @@ final class VaultStore: ObservableObject {
     func eraseEverything() {
         VaultKeychain.delete("vault")
         VaultKeychain.delete("envelope")
+        VaultKeychain.delete("syncCheckpoint")
         key = nil; envelope = nil; payload = VaultPayload(); state = .empty
     }
 }

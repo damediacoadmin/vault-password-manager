@@ -21,6 +21,8 @@ enum TestSeed {
         if let link = env["VAULT_TEST_LINK"] { act { try store.unlock(master: master); guard let r = ChromeLink.parse(link) else { throw VaultError.corrupt }
             let code = try await ChromeLink.send(r, browserCode: env["VAULT_TEST_BROWSER_CODE"] ?? "", store: store, deviceName: "Test iPhone"); print("LINKED \(code)") }; return }
         if env["VAULT_TEST_PULL"] == "1" { act { try store.unlock(master: master); try await dump(store) }; return }
+        if env["VAULT_TEST_SYNC_NOW"] == "1" { act { try store.unlock(master: master)
+            let sync = Sync(store: store); sync.enabled = true; await sync.syncNow(); print("SYNC \(sync.status)") }; return }
         store.eraseEverything()
         VaultKeychain.delete("browserPairs")
         let recovery = try? store.create(master: master, useBiometrics: false)
@@ -33,6 +35,7 @@ enum TestSeed {
         ])
         store.setQuickUsernames(["dave@example.com", "work@example.com"])
         if env["VAULT_TEST_SYNC"] == "1" { act { try await upload(store); print("UPLOADED \(Sync.vaultID(store.syncKey!))");
+            print("TEST_TOKEN \(Sync.token(store.syncKey!))");
             if let recovery { print("RECOVERY \(recovery)") } }; return }
     }
 

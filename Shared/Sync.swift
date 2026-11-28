@@ -1,6 +1,12 @@
 import Foundation
 import CryptoKit
 
+private struct SyncCheckpoint: Codable {
+    var id: String
+    var version: Int
+    var digest: Data
+}
+
 /// End-to-end encrypted sync through Cloudflare. The server stores only the sealed vault and the
 /// recovery-code wrap. The vault ID and the server password are derived from the vault key, so
 /// only a device that has unlocked the vault can read or write it.
@@ -74,6 +80,11 @@ final class Sync: ObservableObject {
     private var pushTask: Task<Void, Never>?
     private var busy = false
 
+    enum SyncError: LocalizedError {
+        case rollback
+        var errorDescription: String? { "Rollback detected. The sync server returned an older or mismatched vault." }
+    }
+
     init(store: VaultStore) {
         self.store = store
         store.onPersist = { [weak self] in self?.schedulePush() }
@@ -90,6 +101,28 @@ final class Sync: ObservableObject {
     static func token(_ k: SymmetricKey) -> String {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: k, info: Data("vault-sync-auth-v1".utf8), outputByteCount: 32)
             .withUnsafeBytes { Data($0) }.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func checkpoint(for id: String) throws -> SyncCheckpoint? {
+        guard let data = try VaultKeychain.read("syncCheckpoint") else { return nil }
+        let saved = try JSONDecoder().decode(SyncCheckpoint.self, from: data)
+        return saved.id == id ? saved : nil
+    }
+
+    private static func checkedRemote(version: Int, sealed: Data, id: String, key: SymmetricKey) throws -> VaultPayload {
+        let pinned = try checkpoint(for: id)
+        if let pinned, version < pinned.version ||
+            (version == pinned.version && Data(SHA256.hash(data: sealed)) != pinned.digest) { throw SyncError.rollback }
+        let payload = try VaultCrypto.openPayload(sealed, key: key)
+        // Only the first sync with an existing legacy vault may lack an authenticated revision.
+        if let revision = payload.syncRevision { guard revision == version else { throw SyncError.rollback } }
+        else if pinned != nil { throw SyncError.rollback }
+        return payload
+    }
+
+    private static func pin(id: String, version: Int, sealed: Data) throws {
+        let value = SyncCheckpoint(id: id, version: version, digest: Data(SHA256.hash(data: sealed)))
+        try VaultKeychain.write("syncCheckpoint", JSONEncoder().encode(value))
     }
 
     /// Short code shown on the first device and typed on the next one: the vault ID in groups of 4.
@@ -131,26 +164,43 @@ final class Sync: ObservableObject {
         do {
             // Pull and merge first.
             if let remote = try await Self.getRemote(id: id, token: tok) {
+                let p = try Self.checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
+                try Self.pin(id: id, version: remote.version, sealed: remote.payload)
                 version = remote.version
-                let p = try VaultCrypto.openPayload(remote.payload, key: k)
                 store.applyRemote(p)
-            } else { version = 0 }
+            } else {
+                if try Self.checkpoint(for: id) != nil { throw SyncError.rollback }
+                version = 0
+            }
             store.touchDevice(Self.thisDevice)
             // Push the merged result.
+            var pushed = false
             for _ in 0..<3 {
-                let sealed = try VaultCrypto.sealPayload(store.payload, key: k)
+                var outgoing = store.payload
+                outgoing.syncRevision = version + 1
+                let sealed = try VaultCrypto.sealPayload(outgoing, key: k)
                 let env = try JSONEncoder.vault.encode(RecoveryEnvelope(store.portableEnvelope()))
                 let r = try await put(id: id, token: tok, version: version, payload: sealed, envelope: env)
-                if let v = r.newVersion { version = v; break }
+                if let v = r.newVersion {
+                    guard v == version + 1 else { throw SyncError.rollback }
+                    try Self.pin(id: id, version: v, sealed: sealed)
+                    version = v; pushed = true; break
+                }
                 if let (v, remoteSealed) = r.conflict {
+                    let remote = try Self.checkedRemote(version: v, sealed: remoteSealed, id: id, key: k)
+                    try Self.pin(id: id, version: v, sealed: remoteSealed)
                     version = v
-                    store.applyRemote(try VaultCrypto.openPayload(remoteSealed, key: k))
+                    store.applyRemote(remote)
                 }
             }
+            guard pushed else { throw URLError(.cannotParseResponse) }
             UserDefaults.standard.set(version, forKey: "syncVersion")
             lastSynced = Date()
             status = "Up to date"
             state = .synced
+        } catch SyncError.rollback {
+            status = "Rollback detected"
+            state = .offline
         } catch {
             status = "Offline, will retry"
             state = .offline
@@ -172,7 +222,9 @@ final class Sync: ObservableObject {
         guard vaultID(k) == id else { throw JoinError.badCode }
         guard let remote = try await getRemote(id: id, token: token(k)) else { throw JoinError.notFound }
         let env = try VaultCrypto.makeEnvelope(vaultKey: k, master: master, recoveryCode: recoveryCode)
-        try store.adopt(envelope: env, key: k, payload: VaultCrypto.openPayload(remote.payload, key: k), useBiometrics: useBiometrics)
+        let payload = try checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
+        try store.adopt(envelope: env, key: k, payload: payload, useBiometrics: useBiometrics)
+        try pin(id: id, version: remote.version, sealed: remote.payload)
         UserDefaults.standard.set(true, forKey: "syncEnabled")
         UserDefaults.standard.set(remote.version, forKey: "syncVersion")
     }

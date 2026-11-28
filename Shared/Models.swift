@@ -144,6 +144,7 @@ struct AIEvent: Codable, Identifiable, Hashable {
 /// Everything that gets encrypted. Never written to disk in this form.
 struct VaultPayload: Codable {
     var version: Int = 1
+    var syncRevision: Int? = nil      // authenticated server version inside the sealed payload
     var items: [VaultItem] = []
     var aiLog: [AIEvent] = []
     var aiEnabled: Bool = true
