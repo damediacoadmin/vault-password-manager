@@ -42,3 +42,26 @@ final class CardScanTests: XCTestCase {
         XCTAssertNil(LicenseScan.parse("https://example.com"))
     }
 }
+
+final class FieldFormatTests: XCTestCase {
+    func testCards() {
+        XCTAssertEqual(FieldFormat.card("4111111111111111"), "4111 1111 1111 1111")
+        XCTAssertEqual(FieldFormat.card("5555-5555-5555-4444"), "5555 5555 5555 4444")
+        XCTAssertEqual(FieldFormat.card("6011111111111117"), "6011 1111 1111 1117")
+        XCTAssertEqual(FieldFormat.card("378282246310005"), "3782 822463 10005")
+        XCTAssertEqual(FieldFormat.card("41111"), "4111 1")
+    }
+    func testSSN() {
+        XCTAssertEqual(FieldFormat.ssn("123456789"), "123-45-6789")
+        XCTAssertEqual(FieldFormat.apply("123456789", label: "Number", kind: .identity, idType: "Social Security"), "123-45-6789")
+        XCTAssertEqual(FieldFormat.apply("D1234567", label: "Number", kind: .identity, idType: "Driver's license"), "D1234567")
+    }
+    func testBirthDates() {
+        XCTAssertEqual(FieldFormat.date("4/1/1980"), "04/01/1980")
+        XCTAssertEqual(FieldFormat.date("1980-04-01"), "04/01/1980")
+        XCTAssertEqual(FieldFormat.date("04011980"), "04/01/1980")
+        XCTAssertEqual(FieldFormat.date("4/1/80"), "04/01/1980")
+        XCTAssertEqual(FieldFormat.apply("19800401", label: "Date of birth", kind: .identity), "04/01/1980")
+        XCTAssertEqual(FieldFormat.date("04/0"), "04/0")
+    }
+}

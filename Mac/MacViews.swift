@@ -320,7 +320,7 @@ struct MacDetail: View {
         if !it.username.isEmpty { rows.append(("Username", it.username, false)) }
         if !it.password.isEmpty { rows.append(("Password", it.password, true)) }
         for u in it.urls { rows.append(("Website", u, false)) }
-        for f in it.fields { rows.append((f.label, f.value, f.secret)) }
+        for f in it.formattedFields { rows.append((f.label, f.value, f.secret)) }
         return rows
     }
 }
@@ -412,7 +412,7 @@ struct MacEdit: View {
             it.urls = url.isEmpty ? [] : [url]
             if it.title.isEmpty { it.title = Domain.host(from: url).map(Domain.base) ?? url }
         }
-        it.fields = it.fields.filter { !$0.value.isEmpty }
+        it.fields = it.formattedFields.filter { !$0.value.isEmpty }
         store.upsert(it); saved(it.id); dismiss()
     }
 }

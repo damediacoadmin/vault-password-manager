@@ -367,7 +367,7 @@ struct ItemDetailView: View {
         if !item.username.isEmpty { rows.append(("Username", item.username, false)) }
         if !item.password.isEmpty { rows.append(("Password", item.password, true)) }
         for u in item.urls { rows.append(("Website", u, false)) }
-        for f in item.fields { rows.append((f.label, f.value, f.secret)) }
+        for f in item.formattedFields { rows.append((f.label, f.value, f.secret)) }
         return Panel {
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
@@ -542,6 +542,11 @@ struct ItemEditView: View {
                         VStack(spacing: 0) {
                             ForEach($item.fields) { $f in
                                 InkField(label: f.label.isEmpty ? "Field" : f.label, text: $f.value, mono: f.secret)
+                                    .onChange(of: f.value) { _, v in
+                                        let n = FieldFormat.apply(v, label: f.label, kind: item.kind,
+                                                                  idType: item.fields.first(where: { $0.label == "Type" })?.value ?? "")
+                                        if n != v { f.value = n }
+                                    }
                                 Hairline()
                             }
                             Button("Add field") { item.fields.append(.init(label: "Other", value: "")) }
@@ -599,7 +604,7 @@ struct ItemEditView: View {
 
     /// Fills the card from a scan. The security code is never read: type it from the back.
     private func apply(_ r: CardScan.Result) {
-        setField("Number", r.number, secret: true)
+        setField("Number", FieldFormat.card(r.number), secret: true)
         setField("Expires", r.expires)
         setField("Name on card", r.name)
         if item.title.isEmpty { item.title = "\(r.brand) •••• \(r.last4)" }
@@ -636,7 +641,7 @@ struct ItemEditView: View {
             it.urls = url.isEmpty ? [] : [url]
             if it.title.isEmpty { it.title = Domain.host(from: url).map(Domain.base) ?? url }
         }
-        it.fields = it.fields.filter { !$0.value.isEmpty }
+        it.fields = it.formattedFields.filter { !$0.value.isEmpty }
         store.upsert(it)
         dismiss()
     }
