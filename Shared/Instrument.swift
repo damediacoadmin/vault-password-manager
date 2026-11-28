@@ -145,6 +145,7 @@ struct CapsButton: View {
     var body: some View {
         Button(action: action) {
             Text(title.uppercased()).font(.mono(12, .medium)).tracking(1).foregroundStyle(color)
+                .lineLimit(1).fixedSize()
                 .padding(.horizontal, 10).frame(minHeight: 44)
         }
         .buttonStyle(.plain)

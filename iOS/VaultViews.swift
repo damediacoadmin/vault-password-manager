@@ -481,6 +481,8 @@ struct ItemEditView: View {
     @State private var url = ""
     @State private var confirmDelete = false
     @State private var scanning = false
+    @State private var scanningCard = false
+    @State private var scanningLicense = false
     @State private var genOptions = PasswordGenerator.saved
     @State private var showGen = false
 
@@ -524,6 +526,17 @@ struct ItemEditView: View {
                         }
                     }
                 }
+                if item.kind == .card || item.kind == .identity {
+                    Button { if item.kind == .card { scanningCard = true } else { scanningLicense = true } } label: {
+                        HStack {
+                            Image(systemName: item.kind == .card ? "creditcard.viewfinder" : "barcode.viewfinder").font(.system(size: 18))
+                            Text(item.kind == .card ? "Scan card with camera" : "Scan driver's license")
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                    .buttonStyle(InkButtonStyle(kind: .accentOutline, height: 52))
+                }
                 if item.kind != .login && item.kind != .note {
                     Panel {
                         VStack(spacing: 0) {
@@ -557,6 +570,12 @@ struct ItemEditView: View {
         .confirmationDialog("Delete this item? This cannot be undone.", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { store.delete(item.id); dismiss() }
         }
+        .fullScreenCover(isPresented: $scanningCard) {
+            CardScannerView(mode: .card, onCard: { r in scanningCard = false; apply(r) }, onCancel: { scanningCard = false })
+        }
+        .fullScreenCover(isPresented: $scanningLicense) {
+            CardScannerView(mode: .license, onLicense: { r in scanningLicense = false; apply(r) }, onCancel: { scanningLicense = false })
+        }
         .sheet(isPresented: $scanning) {
             QRScannerView { code in
                 scanning = false
@@ -569,6 +588,31 @@ struct ItemEditView: View {
                 }
             }
         }
+    }
+
+    private func setField(_ label: String, _ value: String?, secret: Bool = false) {
+        guard let value, !value.isEmpty else { return }
+        if item.fields.isEmpty { item.fields = defaultFields(item.kind) }
+        if let i = item.fields.firstIndex(where: { $0.label == label }) { item.fields[i].value = value }
+        else { item.fields.append(.init(label: label, value: value, secret: secret)) }
+    }
+
+    /// Fills the card from a scan. The security code is never read: type it from the back.
+    private func apply(_ r: CardScan.Result) {
+        setField("Number", r.number, secret: true)
+        setField("Expires", r.expires)
+        setField("Name on card", r.name)
+        if item.title.isEmpty { item.title = "\(r.brand) •••• \(r.last4)" }
+    }
+
+    private func apply(_ r: LicenseScan.Result) {
+        setField("Type", "Driver's license")
+        setField("Number", r.number, secret: true)
+        setField("Name", r.name)
+        setField("Expires", r.expires)
+        setField("Date of birth", r.birthDate)
+        setField("Address", r.address)
+        if item.title.isEmpty { item.title = "Driver's license" + (r.state.map { " (\($0))" } ?? "") }
     }
 
     private func defaultFields(_ k: ItemKind) -> [VaultItem.Field] {

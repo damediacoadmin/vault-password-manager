@@ -15,7 +15,7 @@
 <key>AppIdentifierPrefix</key><string>$(AppIdentifierPrefix)</string>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>UIAppFonts</key><array><string>IBMPlexSans.ttf</string><string>IBMPlexMono-Regular.ttf</string><string>IBMPlexMono-Medium.ttf</string></array>
-<key>NSCameraUsageDescription</key><string>Vault uses the camera only to scan two-factor QR codes. Nothing is recorded.</string>
+<key>NSCameraUsageDescription</key><string>Vault uses the camera only to scan two-factor QR codes, payment cards and driver's licenses. It reads them on this iPhone. Nothing is recorded or sent.</string>
 <key>NSFaceIDUsageDescription</key><string>Vault uses Face ID to unlock your passwords.</string>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>UILaunchScreen</key><dict><key>UIColorName</key><string></string></dict>
