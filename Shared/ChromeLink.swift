@@ -4,7 +4,8 @@ import CryptoKit
 /// Links the Vault Chrome extension to this vault by QR code.
 ///
 /// Chrome shows `vault-link:<channel>.<public key>`. This device scans it, and after Face ID seals
-/// the vault ID and vault key to that public key (ECDH P-256, HKDF-SHA256, AES-GCM) and drops the
+/// the vault ID, vault key, and local master-password envelope to that public key (ECDH P-256,
+/// HKDF-SHA256, AES-GCM) and drops the
 /// sealed box on the sync server's one-time hand-off channel. Only the waiting browser holds the
 /// matching private key, so the server never sees what is inside. Chrome then downloads the
 /// already-encrypted vault from sync and opens it itself.
@@ -36,11 +37,21 @@ enum ChromeLink {
         }
     }
 
+    /// Code shown only by the sending device. Chrome requires the user to type it
+    /// before accepting a hand-off, so reading the public QR is not enough to link.
+    static func confirmationCode(channel: String, browserKey: Data, senderKey: Data) -> String {
+        let transcript = Data("vault-link-confirm-v1".utf8) + Data(channel.utf8) + browserKey + senderKey
+        let digest = SHA256.hash(data: transcript)
+        let number = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } % 100_000_000
+        return String(format: "%08u", number)
+    }
+
     @MainActor
-    static func send(_ r: Request, store: VaultStore, deviceName: String) async throws {
+    static func send(_ r: Request, store: VaultStore, deviceName: String) async throws -> String {
         guard TestMode.isOn || (Sync.configured && UserDefaults.standard.bool(forKey: "syncEnabled")) else { throw LinkError.syncOff }
         guard let k = store.syncKey else { throw LinkError.locked }
-        let body: [String: Any] = ["v": 1, "id": Sync.vaultID(k), "key": k.withUnsafeBytes { Data($0) }.base64EncodedString(), "from": deviceName]
+        let envelope = try JSONEncoder.vault.encode(store.portableEnvelope()).base64EncodedString()
+        let body: [String: Any] = ["v": 1, "id": Sync.vaultID(k), "key": k.withUnsafeBytes { Data($0) }.base64EncodedString(), "envelope": envelope, "from": deviceName]
         var json = try JSONSerialization.data(withJSONObject: body)
         defer { json.resetBytes(in: 0..<json.count) }
         let browser = try P256.KeyAgreement.PublicKey(x963Representation: r.browserKey)
@@ -56,6 +67,7 @@ enum ChromeLink {
                                                                    "box": box.base64EncodedString()])
         let (_, resp) = try await URLSession.shared.data(for: req)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw LinkError.server }
+        return confirmationCode(channel: r.channel, browserKey: r.browserKey, senderKey: mine.publicKey.x963Representation)
     }
 }
 

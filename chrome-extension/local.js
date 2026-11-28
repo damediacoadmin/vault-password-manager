@@ -35,12 +35,24 @@ async function seal(plain, key, aad) {
 }
 const vaultID = async (raw) => hex(await hkdf(raw, "vault-sync-id-v1", 16));
 const authToken = async (raw) => hex(await hkdf(raw, "vault-sync-auth-v1", 32));
+export async function linkConfirmationCode(channel, browserPub, senderPub) {
+  const transcript = new Uint8Array([...enc.encode("vault-link-confirm-v1"), ...enc.encode(channel), ...browserPub, ...senderPub]);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", transcript));
+  return String(new DataView(digest.buffer).getUint32(0) % 100_000_000).padStart(8, "0");
+}
 
 async function unwrapWithMaster(envelopeB64, master) {
   const env = JSON.parse(dec.decode(unb64(envelopeB64)));
+  if (!env.passwordWrap || !env.salt || !env.iterations) throw new Error("Link Chrome again to restore master-password unlock.");
   const pw = await crypto.subtle.importKey("raw", enc.encode(master.normalize("NFC")), "PBKDF2", false, ["deriveBits"]);
   const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: unb64(env.salt), iterations: env.iterations }, pw, 256));
   try { return await open(unb64(env.passwordWrap), await aesKey(bits), "pw"); } finally { bits.fill(0); }
+}
+
+function recoveryEnvelope(envelopeB64) {
+  const { version, salt, recoveryWrap } = JSON.parse(dec.decode(unb64(envelopeB64)));
+  if (version !== 1 || !salt || !recoveryWrap) throw new Error("The local key envelope is missing.");
+  return b64(enc.encode(JSON.stringify({ version, salt, recoveryWrap })));
 }
 
 // ---------- state ----------
@@ -51,11 +63,11 @@ let link = null;         // { channel, priv, pubB64, at } while a QR code is sho
 async function linked() { return (await chrome.storage.local.get("phone")).phone || null; }
 async function setLinked(p) { await chrome.storage.local.set({ phone: p }); }
 
-async function sessionKey() {
+async function sessionKey(refresh = false) {
   const s = await chrome.storage.session.get(["lkey", "lastUse"]);
   if (!s.lkey) return null;
   if (Date.now() - (s.lastUse || 0) > IDLE_MS) { await lock(); return null; }
-  await chrome.storage.session.set({ lastUse: Date.now() });
+  if (refresh) await chrome.storage.session.set({ lastUse: Date.now() });
   return unb64(s.lkey);
 }
 
@@ -73,8 +85,8 @@ async function unlockWith(raw) {
   await pull(true);
 }
 
-async function ready() {
-  const raw = await sessionKey();
+async function ready(refresh = false) {
+  const raw = await sessionKey(refresh);
   if (!raw) return null;
   if (!keyRaw || b64(keyRaw) !== b64(raw)) { keyRaw = raw; payload = null; }
   if (!payload) {
@@ -98,8 +110,7 @@ async function pull(force) {
     const { version, payload: sealedB64 } = await r.json();
     const remote = JSON.parse(dec.decode(await open(unb64(sealedB64), await aesKey(keyRaw), "vault-v1")));
     payload = payload ? merge(payload, remote) : remote;
-    const env = await fetch(`${SYNC}v/${ph.id}/envelope`, { cache: "no-store" }).then((x) => x.ok ? x.json() : {}).catch(() => ({}));
-    await setLinked({ ...ph, version, sealed: sealedB64, envelope: env.envelope || ph.envelope, syncedAt: Date.now() });
+    await setLinked({ ...ph, version, sealed: sealedB64, syncedAt: Date.now() });
     lastPull = Date.now();
     if (!ph.seenAt || Date.now() - ph.seenAt > 6 * 3600 * 1000) await touchDevice();
   })().finally(() => { pulling = null; });
@@ -113,7 +124,7 @@ async function push() {
     const r = await fetch(`${SYNC}v/${ph.id}`, {
       method: "PUT", cache: "no-store",
       headers: { authorization: `Bearer ${await authToken(keyRaw)}`, "content-type": "application/json" },
-      body: JSON.stringify({ version: ph.version, payload: sealed, envelope: ph.envelope }),
+      body: JSON.stringify({ version: ph.version, payload: sealed, envelope: recoveryEnvelope(ph.envelope) }),
     });
     if (r.ok) { const { version } = await r.json(); await setLinked({ ...ph, version, sealed, syncedAt: Date.now() }); return; }
     if (r.status === 409) {
@@ -157,13 +168,15 @@ async function touchDevice() {
 // ---------- link by QR ----------
 
 export async function linkStart() {
+  await chrome.storage.session.remove("pendingLink");
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
   const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-  link = { channel: hex(rand(16)), priv: pair.privateKey, at: Date.now() };
+  link = { channel: hex(rand(16)), priv: pair.privateKey, pub, at: Date.now() };
   return { ok: true, text: `vault-link:${link.channel}.${b64url(pub)}` };
 }
 
 export async function linkPoll() {
+  if ((await chrome.storage.session.get("pendingLink")).pendingLink) return { ok: false, code: "confirm" };
   if (!link || Date.now() - link.at > 9 * 60 * 1000) return { ok: false, code: "expired" };
   const r = await fetch(`${SYNC}link/${link.channel}`, { cache: "no-store" }).catch(() => null);
   if (!r || r.status === 404) return { ok: false, code: "waiting" };
@@ -176,17 +189,47 @@ export async function linkPoll() {
     shared.fill(0);
     const msg = JSON.parse(dec.decode(await open(unb64(box), sym, "link")));
     const raw = unb64(msg.key);
-    if ((await vaultID(raw)) !== msg.id) throw new Error("bad");
+    if ((await vaultID(raw)) !== msg.id || typeof msg.envelope !== "string" || !msg.envelope) throw new Error("bad");
+    const code = await linkConfirmationCode(link.channel, link.pub, unb64(pub));
     link = null;
-    const ph = await linked();
-    if (!ph || ph.id !== msg.id) await setLinked({ id: msg.id, deviceId: crypto.randomUUID().toUpperCase(), version: 0, sealed: "", envelope: "", from: msg.from || "iPhone" });
-    await chrome.storage.local.set({ mode: "phone" });
-    await unlockWith(raw);
-    return { ok: true };
+    await chrome.storage.session.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
+    await chrome.storage.session.set({ pendingLink: { id: msg.id, key: msg.key, envelope: msg.envelope, from: msg.from || "iPhone",
+      code, at: Date.now() } });
+    raw.fill(0);
+    return { ok: false, code: "confirm" };
   } catch (e) {
     link = null;
     return { ok: false, code: "error", error: e.message === "bad" ? "That code did not check out. Try again." : e.message || "Linking failed." };
   }
+}
+
+export async function linkConfirm(code) {
+  const pending = (await chrome.storage.session.get("pendingLink")).pendingLink;
+  if (!pending || Date.now() - pending.at > 9 * 60 * 1000) {
+    await chrome.storage.session.remove("pendingLink");
+    return { ok: false, code: "expired", error: "The link expired. Scan a new QR code." };
+  }
+  if (String(code).replace(/\s/g, "") !== pending.code) {
+    await chrome.storage.session.remove("pendingLink");
+    return { ok: false, code: "denied", error: "That code did not match. Scan a new QR code." };
+  }
+  const old = await chrome.storage.local.get(["phone", "mode"]);
+  const ph = old.phone;
+  const raw = unb64(pending.key);
+  try {
+    if (!ph || ph.id !== pending.id) await setLinked({ id: pending.id, deviceId: crypto.randomUUID().toUpperCase(),
+      version: 0, sealed: "", envelope: pending.envelope, from: pending.from });
+    else await setLinked({ ...ph, envelope: pending.envelope });
+    await unlockWith(raw);
+    await chrome.storage.local.set({ mode: "phone" });
+    await chrome.storage.session.remove("pendingLink");
+    return { ok: true };
+  } catch (e) {
+    await lock();
+    if (ph) await setLinked(ph); else await chrome.storage.local.remove("phone");
+    if (old.mode) await chrome.storage.local.set({ mode: old.mode }); else await chrome.storage.local.remove("mode");
+    return { ok: false, code: "error", error: e.message || "Linking failed." };
+  } finally { raw.fill(0); }
 }
 
 export async function unlink() {
@@ -211,7 +254,11 @@ function base(h) {
   const two = ["co.uk", "com.au", "co.jp", "com.br", "co.nz", "org.uk", "gov.uk", "com.mx", "co.in"];
   return two.includes(p.slice(-2).join(".")) ? p.slice(-3).join(".") : p.slice(-2).join(".");
 }
-function matches(saved, requested) { const s = host(saved), r = host(requested); return !!s && !!r && base(s) === base(r); }
+export function matches(saved, requested) {
+  if (String(requested).includes("://") && !String(requested).toLowerCase().startsWith("https://")) return false;
+  const s = host(saved), r = host(requested);
+  return !!s && !!r && (r === s || r.endsWith("." + s));
+}
 function displayName(it) {
   const t = (it.title || "").trim();
   const looksLikeHost = t && !t.includes(" ") && t.includes(".");
@@ -244,14 +291,19 @@ export async function command(cmd, req) {
   if (cmd === "unlock") {
     if (!req.master) return { ok: false, code: "locked" };
     try {
-      let env = ph.envelope;
-      if (!env) env = (await fetch(`${SYNC}v/${ph.id}/envelope`, { cache: "no-store" }).then((r) => r.json())).envelope;
-      await unlockWith(await unwrapWithMaster(env, req.master));
+      if (!ph.envelope) return { ok: false, code: "relink", error: "Link Chrome again to enable master-password unlock." };
+      await unlockWith(await unwrapWithMaster(ph.envelope, req.master));
       return { ok: true, state: "unlocked" };
-    } catch (e) { return { ok: false, code: "wrong", error: /different|sync|iPhone/.test(e.message) ? e.message : "Wrong master password." }; }
+    } catch (e) {
+      if (/Link Chrome again/.test(e.message)) return { ok: false, code: "relink", error: e.message };
+      return { ok: false, code: "wrong", error: /different|sync|iPhone/.test(e.message) ? e.message : "Wrong master password." };
+    }
   }
   let p;
-  try { p = await ready(); } catch (e) { return { ok: false, code: "error", error: e.message }; }
+  // Page-controlled focus, form capture, and menu display are passive. Only a
+  // deliberate extension action extends the unlock window.
+  const refresh = ["fill", "save", "search"].includes(cmd) || (cmd === "code" && req.active === true);
+  try { p = await ready(refresh); } catch (e) { return { ok: false, code: "error", error: e.message }; }
   if (cmd === "status") return { ok: true, state: p ? "unlocked" : "locked", mode: "phone", from: ph.from || "iPhone", syncedAt: ph.syncedAt || 0 };
   if (!p) return { ok: false, code: "locked", error: "Vault is locked in Chrome." };
   const url = req.url || "";
@@ -268,13 +320,16 @@ export async function command(cmd, req) {
       return { ok: true, logins: hits.sort(order).slice(0, 40).map(summary) };
     }
     case "fill": {
+      if (!String(url).toLowerCase().startsWith("https://")) return { ok: false, error: "Vault fills saved logins only on secure websites." };
       const it = p.items.find((i) => i.id === req.id);
       if (!it) return { ok: false, error: "That login is gone." };
       if (!it.urls.some((s) => matches(s, url))) {
         // A login saved for a different site: ask for the master password first (phishing guard).
         if (!req.master) return { ok: false, code: "confirm", error: "Enter your master password to use this login here." };
         try { const raw = await unwrapWithMaster(ph.envelope, req.master); if (b64(raw) !== b64(keyRaw)) throw 0; }
-        catch { return { ok: false, code: "denied", error: "Wrong master password." }; }
+        catch (e) { return /Link Chrome again/.test(e.message)
+          ? { ok: false, code: "relink", error: e.message }
+          : { ok: false, code: "denied", error: "Wrong master password." }; }
       }
       const out = { ok: true, username: it.username, password: it.password };
       const t = parseOTP(it.otp); if (t) Object.assign(out, await totp(t));

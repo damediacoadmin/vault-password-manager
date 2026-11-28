@@ -2,14 +2,20 @@ import Foundation
 import CryptoKit
 
 /// End-to-end encrypted sync through Cloudflare. The server stores only the sealed vault and the
-/// locked key envelope. The vault ID and the server password are derived from the vault key, so
+/// recovery-code wrap. The vault ID and the server password are derived from the vault key, so
 /// only a device that has unlocked the vault can read or write it.
 @MainActor
 final class Sync: ObservableObject {
     /// Sync server, set at build time with VAULT_SYNC_URL (see local.yml). Ends with "/v/".
-    static let base: URL = TestMode.isOn ? URL(string: "https://sync.invalid/v/")! : server
-    /// The sync server itself. Test runs use it only through explicit test hooks, never for real syncing.
+    static let base: URL = server
+    /// Debug tests can sync only to a local worker named by VAULT_TEST_SYNC_URL.
     static let server: URL = {
+        if TestMode.isOn {
+            let value = ProcessInfo.processInfo.environment["VAULT_TEST_SYNC_URL"] ?? ""
+            if let url = URL(string: value), url.scheme == "http",
+               ["127.0.0.1", "localhost", "::1"].contains(url.host ?? ""), value.hasSuffix("/v/") { return url }
+            return URL(string: "https://sync.invalid/v/")!
+        }
         let s = (Bundle.main.object(forInfoDictionaryKey: "VaultSyncURL") as? String) ?? ""
         return URL(string: s.isEmpty || s.hasPrefix("$(") ? "https://sync.invalid/v/" : s)!
     }()
@@ -133,7 +139,7 @@ final class Sync: ObservableObject {
             // Push the merged result.
             for _ in 0..<3 {
                 let sealed = try VaultCrypto.sealPayload(store.payload, key: k)
-                let env = try JSONEncoder.vault.encode(store.portableEnvelope())
+                let env = try JSONEncoder.vault.encode(RecoveryEnvelope(store.portableEnvelope()))
                 let r = try await put(id: id, token: tok, version: version, payload: sealed, envelope: env)
                 if let v = r.newVersion { version = v; break }
                 if let (v, remoteSealed) = r.conflict {
@@ -151,8 +157,8 @@ final class Sync: ObservableObject {
         }
     }
 
-    /// Joins a vault that already syncs from another device. Needs its sync code and master password.
-    static func join(code: String, master: String, store: VaultStore, useBiometrics: Bool) async throws {
+    /// Joins with the saved recovery code, then creates a new local master-password wrap.
+    static func join(code: String, recoveryCode: String, master: String, store: VaultStore, useBiometrics: Bool) async throws {
         let id = code.lowercased().filter { $0.isHexDigit }
         guard id.count == 32 else { throw JoinError.badCode }
         var req = URLRequest(url: base.appendingPathComponent(id).appendingPathComponent("envelope"))
@@ -161,10 +167,11 @@ final class Sync: ObservableObject {
         guard (resp as? HTTPURLResponse)?.statusCode == 200,
               let obj = try JSONSerialization.jsonObject(with: d) as? [String: String], let envB64 = obj["envelope"],
               let envData = Data(base64Encoded: envB64) else { throw JoinError.notFound }
-        let env = try JSONDecoder.vault.decode(Envelope.self, from: envData)
-        let k = try VaultCrypto.unwrap(env, master: master)
+        let recovery = try JSONDecoder.vault.decode(RecoveryEnvelope.self, from: envData)
+        let k = try VaultCrypto.unwrap(recovery, recoveryCode: recoveryCode)
         guard vaultID(k) == id else { throw JoinError.badCode }
         guard let remote = try await getRemote(id: id, token: token(k)) else { throw JoinError.notFound }
+        let env = try VaultCrypto.makeEnvelope(vaultKey: k, master: master, recoveryCode: recoveryCode)
         try store.adopt(envelope: env, key: k, payload: VaultCrypto.openPayload(remote.payload, key: k), useBiometrics: useBiometrics)
         UserDefaults.standard.set(true, forKey: "syncEnabled")
         UserDefaults.standard.set(remote.version, forKey: "syncVersion")

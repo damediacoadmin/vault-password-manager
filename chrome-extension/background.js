@@ -85,25 +85,21 @@ async function setTabMemo(tabId, patch) {
 }
 chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove("tab" + tabId));
 
-function baseDomain(host) {
-  const parts = (host || "").replace(/^www\./, "").split(".");
-  if (parts.length <= 2) return parts.join(".");
-  const two = ["co.uk", "com.au", "co.jp", "com.br", "co.nz", "org.uk", "gov.uk", "com.mx", "co.in"];
-  const last2 = parts.slice(-2).join(".");
-  return two.includes(last2) ? parts.slice(-3).join(".") : last2;
-}
+function siteKey(host) { return (host || "").replace(/^www\./, ""); }
 function hostOf(url) { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } }
+function secureURL(url) { try { return new URL(url).protocol === "https:"; } catch { return false; } }
 
 // ---------- filling ----------
 
 async function fillInto(tabId, frameId, url, id, only, master) {
+  if (!secureURL(url)) return { ok: false, error: "Vault fills saved logins only on secure websites." };
   const r = await vault("fill", { id, url, ...(master ? { master } : {}) });
   if (!r.ok) return r;
   const payload = { type: "vault-fill", username: r.username, password: r.password, code: r.code, only };
   await chrome.tabs.sendMessage(tabId, payload, { frameId }).catch(() => {});
-  if (!only && r.password) await setTabMemo(tabId, { lastPick: { id, base: baseDomain(hostOf(url)), at: Date.now() } });
-  if (only === "username") await setTabMemo(tabId, { lastPick: { id, base: baseDomain(hostOf(url)), at: Date.now() } });
-  if (r.code) await setTabMemo(tabId, { code: { id, base: baseDomain(hostOf(url)), at: Date.now() } });
+  if (!only && r.password) await setTabMemo(tabId, { lastPick: { id, base: siteKey(hostOf(url)), at: Date.now() } });
+  if (only === "username") await setTabMemo(tabId, { lastPick: { id, base: siteKey(hostOf(url)), at: Date.now() } });
+  if (r.code) await setTabMemo(tabId, { code: { id, base: siteKey(hostOf(url)), at: Date.now() } });
   return { ok: true, filled: true };
 }
 
@@ -133,7 +129,7 @@ async function handle(msg, sender) {
       const r = await vault("logins", { url: sender.url }, 8000);
       if (!r.ok) return { ok: false, code: r.code };
       const memo = await tabMemo(tabId);
-      const base = baseDomain(hostOf(sender.url));
+      const base = siteKey(hostOf(sender.url));
       const lp = memo.lastPick && memo.lastPick.base === base && Date.now() - memo.lastPick.at < LAST_PICK_MS ? memo.lastPick.id : null;
       const cd = memo.code && memo.code.base === base && Date.now() - memo.code.at < LAST_PICK_MS ? memo.code.id : null;
       return { ok: true, count: r.logins.length, lastPick: lp, codeFor: cd };
@@ -148,11 +144,11 @@ async function handle(msg, sender) {
       if (!sender.tab || fromExtensionPage) return { ok: false };
       const host = hostOf(sender.url);
       const { never = [] } = await chrome.storage.local.get("never");
-      if (!host || never.includes(baseDomain(host))) return { ok: true };
+      if (!host || never.includes(siteKey(host))) return { ok: true };
       let username = msg.username || "";
       if (!username) {
         const t = (await tabMemo(tabId)).typedUser;
-        if (t && t.base === baseDomain(host) && Date.now() - t.at < LAST_PICK_MS) username = t.value;
+        if (t && t.base === siteKey(host) && Date.now() - t.at < LAST_PICK_MS) username = t.value;
       }
       msg.username = username;
       const r = await vault("check", { url: sender.url, username, password: msg.password || "" }, 8000);
@@ -169,7 +165,7 @@ async function handle(msg, sender) {
     }
     case "typed-user": {
       if (!sender.tab || fromExtensionPage || !msg.username) return { ok: false };
-      await setTabMemo(tabId, { typedUser: { value: String(msg.username).slice(0, 200), base: baseDomain(hostOf(sender.url)), at: Date.now() } });
+      await setTabMemo(tabId, { typedUser: { value: String(msg.username).slice(0, 200), base: siteKey(hostOf(sender.url)), at: Date.now() } });
       return { ok: true };
     }
     case "offer-pending": {
@@ -195,6 +191,7 @@ async function handleUI(msg, sender) {
     case "status": { const r = await vault("status", {}, 8000); return { ...r, mode: await mode() }; }
     case "link-start": return Local.linkStart();
     case "link-poll": return Local.linkPoll();
+    case "link-confirm": return Local.linkConfirm(msg.code || "");
     case "unlink": return Local.unlink();
     case "use-mac": await chrome.storage.local.set({ mode: "mac" }); return { ok: true };
     case "pair-code": { const id = await identity(); return { ok: true, code: await pairCode(id.client, id.key) }; }
@@ -202,7 +199,7 @@ async function handleUI(msg, sender) {
     case "unlock": return vault("unlock", { master: msg.master || "" }, 60000);
     case "lock": return vault("lock");
     case "search": return vault("search", { q: msg.q || "" }, 8000);
-    case "code": return vault("code", { id: msg.id }, 8000);
+    case "code": return vault("code", { id: msg.id, active: true }, 8000);
     case "generate": {
       if (msg.options) await chrome.storage.local.set({ gen: msg.options });
       return vault("generate", { ...(msg.options || {}), remember: msg.remember ? "1" : "0" }, 8000);
@@ -244,12 +241,12 @@ async function handleUI(msg, sender) {
       const [r, memo] = await Promise.all([vault("logins", { url: m.url }, 8000), tabMemo(m.tabId)]);
       if (!r.ok) return r;
       await setTabMemo(m.tabId, { focusFrame: { frameId: m.frameId, url: m.url, at: Date.now() } });
-      const base = baseDomain(hostOf(m.url));
+      const base = siteKey(hostOf(m.url));
       const lp = memo.lastPick && memo.lastPick.base === base && Date.now() - memo.lastPick.at < LAST_PICK_MS ? memo.lastPick.id : null;
       let code = null;
       if (m.mode === "otp" && memo.code && memo.code.base === base && Date.now() - memo.code.at < LAST_PICK_MS) {
-        const c = await vault("code", { id: memo.code.id }, 8000);
         const item = r.logins.find((l) => l.id === memo.code.id);
+        const c = item ? await vault("code", { id: memo.code.id }, 8000) : { ok: false };
         if (c.ok) code = { id: memo.code.id, code: c.code, seconds: c.seconds, title: item?.title || "", username: item?.username || "" };
       }
       return { ok: true, mode: m.mode, host: r.host, logins: r.logins, lastPick: lp, code };
@@ -262,7 +259,10 @@ async function handleUI(msg, sender) {
     case "menu-code": {
       const m = await menus.get(msg.token);
       if (!m) return { ok: false, code: "expired" };
-      const c = await vault("code", { id: msg.id }, 8000);
+      if (!secureURL(m.url)) return { ok: false, code: "denied" };
+      const list = await vault("logins", { url: m.url }, 8000);
+      if (!list.ok || !list.logins.some((l) => l.id === msg.id)) return { ok: false, code: "denied" };
+      const c = await vault("code", { id: msg.id, active: true }, 8000);
       if (c.ok) await chrome.tabs.sendMessage(m.tabId, { type: "vault-fill", code: c.code, only: "code" }, { frameId: m.frameId }).catch(() => {});
       return c;
     }
@@ -294,7 +294,7 @@ async function handleUI(msg, sender) {
       if (!o) return { ok: false };
       if (msg.answer === "never") {
         const { never = [] } = await chrome.storage.local.get("never");
-        never.push(baseDomain(o.host));
+        never.push(siteKey(o.host));
         await chrome.storage.local.set({ never: [...new Set(never)] });
         return { ok: true };
       }

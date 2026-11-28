@@ -151,7 +151,7 @@ final class AutoFillModel: ObservableObject {
         if create != nil { completeCreate(); return }
         if saveRequest != nil { completeSave(); return }
         if let cid = directCredentialID, let pk = passkeyMatches.first(where: { $0.credentialID == cid }) { usePasskey(pk); return }
-        if signIn == nil, let id = directID, let it = store.items.first(where: { $0.id == id }) { pick(it); return }
+        if signIn == nil, let id = directID, let it = matches.first(where: { $0.id == id }) { pick(it); return }
         // Two-step sign-ins (email first, password on the next screen): reuse the login picked on this
         // site in the last 3 minutes, so the password step is just Face ID.
         if mode == .password, signIn == nil, let last = LastPick.recent(for: host),

@@ -60,6 +60,26 @@ async function qrScreen(purpose) {
     const p = await send({ type: "link-poll" });
     busy = false;
     if (p.ok) { clearTimers(); currentMode = "phone"; tab = "site"; return main(); }
+    if (p.code === "confirm") {
+      clearTimers();
+      box.hidden = true;
+      note.textContent = "Enter the 8-digit code shown in Vault on your iPhone. If Vault did not show a code, cancel and scan a new QR code.";
+      const code = h("input", { class: "field", type: "text", inputmode: "numeric", autocomplete: "one-time-code",
+        maxlength: "8", placeholder: "Code from iPhone", "aria-label": "Code shown in Vault on iPhone" });
+      const confirm = h("button", { class: "btn primary", style: "margin-top:12px" }, "Confirm link");
+      confirm.onclick = async () => {
+        confirm.disabled = true;
+        const result = await send({ type: "link-confirm", code: code.value });
+        if (result.ok) { currentMode = "phone"; tab = "site"; return main(); }
+        note.textContent = result.error || "Could not confirm. Scan a new QR code.";
+        note.className = "red";
+        back.textContent = "Scan a new QR code";
+        back.onclick = () => qrScreen(purpose);
+      };
+      note.after(code, confirm);
+      code.focus();
+      return;
+    }
     if (p.code === "expired") { clearTimers(); return qrScreen(purpose); }
     if (p.code === "error") { clearTimers(); note.textContent = p.error; note.className = "red"; back.textContent = "Try again"; back.onclick = () => qrScreen(purpose); }
   }, 1500));

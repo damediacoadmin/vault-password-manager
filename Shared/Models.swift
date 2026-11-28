@@ -182,10 +182,12 @@ enum Domain {
         return lastTwo
     }
 
-    /// True when a saved login belongs on the requested site. Same registrable domain only,
-    /// so a look-alike phishing domain never matches.
+    /// A saved host covers itself and its subdomains. Sibling hosts may belong to
+    /// different owners on services such as github.io, so they never match.
     static func matches(saved: String, requested: String) -> Bool {
+        let request = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+        if request.contains("://"), URLComponents(string: request)?.scheme?.lowercased() != "https" { return false }
         guard let s = host(from: saved), let r = host(from: requested) else { return false }
-        return base(s) == base(r)
+        return r == s || r.hasSuffix("." + s)
     }
 }

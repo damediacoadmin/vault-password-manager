@@ -21,6 +21,14 @@ final class VaultTests: XCTestCase {
         let k2 = try VaultCrypto.unwrap(env, recoveryCode: code.lowercased())
         XCTAssertEqual(k2.withUnsafeBytes { Data($0) }, key.withUnsafeBytes { Data($0) })
         XCTAssertThrowsError(try VaultCrypto.unwrap(env, recoveryCode: VaultCrypto.newRecoveryCode()))
+        let published = try JSONEncoder.vault.encode(RecoveryEnvelope(env))
+        let publishedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: published) as? [String: Any])
+        XCTAssertNil(publishedObject["passwordWrap"])
+        XCTAssertNil(publishedObject["iterations"])
+        let recoveryOnly = try JSONDecoder.vault.decode(RecoveryEnvelope.self, from: published)
+        let k3 = try VaultCrypto.unwrap(recoveryOnly, recoveryCode: code)
+        XCTAssertEqual(k3.withUnsafeBytes { Data($0) }, key.withUnsafeBytes { Data($0) })
+        XCTAssertThrowsError(try VaultCrypto.unwrap(recoveryOnly, recoveryCode: VaultCrypto.newRecoveryCode()))
     }
 
     func testPayloadRoundTripAndTamperDetection() throws {
@@ -34,9 +42,19 @@ final class VaultTests: XCTestCase {
         XCTAssertThrowsError(try VaultCrypto.openPayload(sealed, key: key))
     }
 
+    func testChromeLinkConfirmationCodeMatchesBrowser() {
+        XCTAssertEqual(ChromeLink.confirmationCode(channel: "0123456789abcdef0123456789abcdef",
+                                                    browserKey: Data(repeating: 1, count: 65),
+                                                    senderKey: Data(repeating: 2, count: 65)), "84562284")
+    }
+
     func testDomainMatchingBlocksLookalikes() {
         XCTAssertTrue(Domain.matches(saved: "https://github.com/login", requested: "github.com"))
-        XCTAssertTrue(Domain.matches(saved: "accounts.google.com", requested: "mail.google.com"))
+        XCTAssertTrue(Domain.matches(saved: "example.com", requested: "login.example.com"))
+        XCTAssertFalse(Domain.matches(saved: "accounts.google.com", requested: "mail.google.com"))
+        XCTAssertFalse(Domain.matches(saved: "alice.github.io", requested: "evil.github.io"))
+        XCTAssertFalse(Domain.matches(saved: "alice.pages.dev", requested: "evil.pages.dev"))
+        XCTAssertFalse(Domain.matches(saved: "https://example.com", requested: "http://example.com"))
         XCTAssertFalse(Domain.matches(saved: "github.com", requested: "github.com.evil.io"))
         XCTAssertFalse(Domain.matches(saved: "github.com", requested: "githuub.com"))
         XCTAssertFalse(Domain.matches(saved: "bank.co.uk", requested: "other.co.uk"))
@@ -75,6 +93,20 @@ final class VaultTests: XCTestCase {
         let zip = try XCTUnwrap(TestZip.make(name: "credentials.csv", text: "username,password,url,title\nme,secret-one,example.com,Example\n"))
         let r = try DashlaneImport.read(data: zip, filename: "export.zip")
         XCTAssertEqual(r.items.first?.password, "secret-one")
+    }
+
+    func testZipRejectsOversizedExpandedEntry() throws {
+        // About 16 KiB on disk, over 16 MiB when expanded.
+        let zip = try XCTUnwrap(TestZip.make(name: "credentials.csv", text: String(repeating: "a", count: 16 * 1024 * 1024 + 1)))
+        XCTAssertThrowsError(try Zip.entries(zip))
+    }
+
+    func testZipRejectsTruncatedCentralDirectoryName() throws {
+        var zip = try XCTUnwrap(TestZip.make(name: "credentials.csv", text: "username,password,url\nme,one,example.test\n"))
+        let central = try XCTUnwrap(zip.range(of: Data([0x50, 0x4B, 0x01, 0x02]))?.lowerBound)
+        zip[central + 28] = 0xff
+        zip[central + 29] = 0xff
+        XCTAssertThrowsError(try Zip.entries(zip))
     }
 
     func testPasskeySignaturesVerify() throws {

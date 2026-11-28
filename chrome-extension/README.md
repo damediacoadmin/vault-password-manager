@@ -1,13 +1,16 @@
 # Vault for Chrome
 
-Fills, saves and generates passwords and 2FA codes in Google Chrome, using the Vault app on
-your Mac. The extension never stores passwords. It talks to Vault through a signed helper
-(`vault-chrome`, inside Vault.app) using Chrome native messaging.
+Fills, saves and generates passwords and 2FA codes in Google Chrome. In Mac mode it talks to
+Vault through a signed helper (`vault-chrome`, inside Vault.app) using Chrome native messaging.
+In iPhone-linked mode it keeps an encrypted vault and an encrypted master-password key wrap in
+Chrome local storage. The decrypted key stays in Chrome session storage while unlocked.
 
 ## Two ways to connect
 - **Link with iPhone (recommended):** click Link with iPhone in the extension, then in Vault on the
-  iPhone open Settings, Link Chrome, and scan the QR code. Chrome keeps its own end-to-end
-  encrypted copy of the vault in sync and does not need the Mac app.
+  iPhone open Settings, Link Chrome, scan the QR code, and type the code shown on your iPhone into Chrome.
+  Chrome keeps its own end-to-end encrypted copy of the vault in sync and does not need the Mac app.
+  The server stores only the recovery-code wrap. Chrome gets its master-password wrap inside the
+  encrypted phone handoff, never from the sync endpoint.
 - **Use Vault on this Mac:** the steps below.
 
 ## Use Vault on this Mac
@@ -23,8 +26,9 @@ your Mac. The extension never stores passwords. It talks to Vault through a sign
   reach Vault's private socket.
 - Each browser is paired once with a matching code and Touch ID; every request carries the
   pairing key, which Vault checks against a stored hash.
-- Chrome only sees names and usernames for the site you are on. Filling or copying a login
-  saved for a different site needs Touch ID, so look-alike sites get nothing.
+- In Mac mode, Chrome only receives names and usernames for the site you are on. Filling or copying
+  a login saved for a different site needs Touch ID. In iPhone mode, the unlocked extension can
+  decrypt the synced vault; a different-site fill asks for the master password.
 - The site address always comes from Chrome, never from the page. The login list is drawn in
   an extension frame the page cannot read.
 - No list, export or dump command exists.

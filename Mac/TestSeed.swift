@@ -14,12 +14,16 @@ enum TestSeed {
         NSApp.setActivationPolicy(.prohibited)
         DispatchQueue.main.async { NSApp.windows.forEach { $0.orderOut(nil) } }
         let env = ProcessInfo.processInfo.environment
+        if let id = env["VAULT_TEST_SYNC_JOIN"], let recovery = env["VAULT_TEST_RECOVERY"] {
+            act { try await Sync.join(code: id, recoveryCode: recovery, master: master, store: store, useBiometrics: false)
+                print("JOINED \(Sync.vaultID(store.syncKey!))") }; return
+        }
         if let link = env["VAULT_TEST_LINK"] { act { try store.unlock(master: master); guard let r = ChromeLink.parse(link) else { throw VaultError.corrupt }
-            try await ChromeLink.send(r, store: store, deviceName: "Test iPhone"); print("LINKED") }; return }
+            let code = try await ChromeLink.send(r, store: store, deviceName: "Test iPhone"); print("LINKED \(code)") }; return }
         if env["VAULT_TEST_PULL"] == "1" { act { try store.unlock(master: master); try await dump(store) }; return }
         store.eraseEverything()
         VaultKeychain.delete("browserPairs")
-        _ = try? store.create(master: master, useBiometrics: false)
+        let recovery = try? store.create(master: master, useBiometrics: false)
         store.finishSetup()
         store.add([
             VaultItem(title: "Example", username: "dave@example.com", password: "harbor-Tangle-7-velvet-Orbit", urls: ["https://login.example.test"], otp: "JBSWY3DPEHPK3PXP", lastUsed: Date()),
@@ -28,7 +32,8 @@ enum TestSeed {
             VaultItem(title: "Private bank", username: "bank@example.com", password: "never-Share-This-9", urls: ["bank.test"], aiAllowed: false),
         ])
         store.setQuickUsernames(["dave@example.com", "work@example.com"])
-        if env["VAULT_TEST_SYNC"] == "1" { act { try await upload(store); print("UPLOADED \(Sync.vaultID(store.syncKey!))") }; return }
+        if env["VAULT_TEST_SYNC"] == "1" { act { try await upload(store); print("UPLOADED \(Sync.vaultID(store.syncKey!))");
+            if let recovery { print("RECOVERY \(recovery)") } }; return }
     }
 
     static let master = "test-only-not-real-0"
@@ -49,7 +54,7 @@ enum TestSeed {
         req.setValue("Bearer \(Sync.token(k))", forHTTPHeaderField: "authorization")
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         let sealed = try VaultCrypto.sealPayload(store.payload, key: k)
-        let env = try JSONEncoder.vault.encode(store.portableEnvelope())
+        let env = try JSONEncoder.vault.encode(RecoveryEnvelope(store.portableEnvelope()))
         req.httpBody = try JSONSerialization.data(withJSONObject: ["version": 0, "payload": sealed.base64EncodedString(), "envelope": env.base64EncodedString()])
         let (d, resp) = try await URLSession.shared.data(for: req)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw NSError(domain: String(decoding: d, as: UTF8.self), code: 1) }

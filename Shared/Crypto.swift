@@ -17,6 +17,19 @@ struct Envelope: Codable {
     var bioWrap: Data?              // vault key sealed with ECDH(Secure Enclave key)
 }
 
+/// The only key wrap that sync may publish. Its recovery code has about 145 bits of entropy.
+struct RecoveryEnvelope: Codable {
+    var version: Int
+    var salt: Data
+    var recoveryWrap: Data
+
+    init(_ envelope: Envelope) {
+        version = envelope.version
+        salt = envelope.salt
+        recoveryWrap = envelope.recoveryWrap
+    }
+}
+
 enum VaultError: LocalizedError {
     case wrongPassword, wrongRecoveryCode, noVault, corrupt, biometryUnavailable, cancelled, keychain(OSStatus)
 
@@ -95,6 +108,12 @@ enum VaultCrypto {
     }
 
     static func unwrap(_ env: Envelope, recoveryCode: String) throws -> SymmetricKey {
+        do { return SymmetricKey(data: try open(env.recoveryWrap, key: recoveryKey(recoveryCode, salt: env.salt), context: "rc")) }
+        catch { throw VaultError.wrongRecoveryCode }
+    }
+
+    static func unwrap(_ env: RecoveryEnvelope, recoveryCode: String) throws -> SymmetricKey {
+        guard env.version == 1, env.salt.count == 16, env.recoveryWrap.count == 60 else { throw VaultError.corrupt }
         do { return SymmetricKey(data: try open(env.recoveryWrap, key: recoveryKey(recoveryCode, salt: env.salt), context: "rc")) }
         catch { throw VaultError.wrongRecoveryCode }
     }

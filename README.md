@@ -15,7 +15,7 @@ Every item is encrypted on the device with AES-256-GCM. The vault key is wrapped
 - Favorites, auto-lock, lockout after repeated wrong master passwords, third-party keyboards blocked on iPhone
 - Create a login straight from AutoFill during sign-up: app name, one-tap usernames from your own list, generated password (iOS 26.2 save and generate requests supported)
 - Chrome extension: fill from a menu under the login box, save new logins, update changed passwords, generate passwords that fill both boxes, two-step sign-ins, 2FA codes
-- Link Chrome to your iPhone by QR code (Face ID on the phone); Chrome then keeps its own end-to-end encrypted copy, or it can use the Mac app instead
+- Link Chrome to your iPhone by QR code, Face ID, and a code typed from the phone into Chrome; Chrome then keeps its own end-to-end encrypted copy, or it can use the Mac app instead
 - Optional AI assistant access on Mac through a local MCP helper: one login per request, Touch ID each time, audit log, no list or export
 
 ## Security model
@@ -24,13 +24,15 @@ Every item is encrypted on the device with AES-256-GCM. The vault key is wrapped
 | --- | --- |
 | Stolen locked device | Vault and key envelope live in the data protection Keychain, this device only. The Secure Enclave key needs your current biometrics. |
 | Guessing the master password | PBKDF2-SHA256 with 650,000 rounds plus a lockout (30 s up to 15 min after 5 wrong tries). |
-| Compromised sync server | Server stores only AES-GCM ciphertext. Vault ID and server token are derived from the vault key. |
-| Phishing | AutoFill offers logins only for the same registrable domain. |
-| Chrome extension (linked to iPhone) | The vault key arrives sealed to a one-time browser key (ECDH P-256, HKDF, AES-GCM) through a write-once, read-once server channel. It is kept only in Chrome's in-memory session storage, never on disk, and dropped after 30 idle minutes, on Mac lock, or when Chrome quits. Logins for other sites need the master password. The login list is drawn in an extension frame the page cannot read. |
+| Compromised sync server | Server stores the sealed vault and a recovery-code key wrap, never the master-password wrap. The generated recovery code has about 145 bits of entropy. Vault ID and server token are derived from the vault key. |
+| Phishing | AutoFill offers logins only for the saved host and its subdomains. |
+| Chrome extension (linked to iPhone) | The vault key and master-password wrap arrive sealed to a one-time browser key (ECDH P-256, HKDF, AES-GCM) through a write-once, read-once server channel. Chrome requires the code shown on the phone before accepting the handoff. The vault key stays in Chrome's in-memory session storage and is dropped after 30 idle minutes, on Mac lock, or when Chrome quits. The encrypted password wrap stays in Chrome's local storage for later master-password unlock. Logins for other sites need the master password. The login list is drawn in an extension frame the page cannot read. |
 | Chrome extension (through the Mac app) | Native messaging helper signed by the same team checks that Google Chrome started it; each browser is paired once with a matching code and Touch ID; other-site fills need Touch ID. |
 | Rogue local process asking the AI bridge | Unix socket (0600) accepts only the helper signed by the same team, verified by code signature. Every request needs a click plus Touch ID. |
 
 Not covered: an attacker with your unlocked device and your biometrics, or malware with full control of your Mac.
+
+To join an iPhone or Mac to an existing synced vault, enter its sync code, the recovery code saved during setup, and a master password for the new device. Keep the recovery code offline. The sync server cannot recover a lost code, and it never provides a master-password wrap to a new device.
 
 ## Build
 

@@ -6,7 +6,7 @@ Run from the repo root after a Debug build of the VaultMac scheme into build/dd.
 import json, os, socket, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PROD = os.path.join(ROOT, "build/dd/Build/Products/Debug/Vault.app/Contents/MacOS")
+PROD = os.path.join(ROOT, "build/security-audit-dd/Build/Products/Debug/Vault.app/Contents/MacOS")
 APP, MCP = os.path.join(PROD, "Vault"), os.path.join(PROD, "vault-mcp")
 SOCK = os.path.expanduser("~/Library/Application Support/Vault/Test/ai.sock")
 results = []

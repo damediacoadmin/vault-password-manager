@@ -1,5 +1,5 @@
 // Vault sync: stores scrambled vault blobs only. The server never sees a password or a key.
-//   GET  /vault-sync/v/:id/envelope   -> locked key envelope (needed to join a new device with the master password)
+//   GET  /vault-sync/v/:id/envelope   -> recovery-code wrap only (needed to join a new device)
 //   GET  /vault-sync/v/:id            -> { version, payload } (Bearer token required)
 //   PUT  /vault-sync/v/:id            -> body { version, payload, envelope, tokenHash? } (Bearer token required)
 //   PUT  /vault-sync/link/:channel    -> one sealed hand-off from the iPhone to a browser being linked (max 4 KB, 10 min)
@@ -13,21 +13,45 @@ const MAX = 8 * 1024 * 1024;
 const headers = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers });
 
+async function boundedBody(req: Request, max: number): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(body);
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     const l = url.pathname.match(/^\/vault-sync\/link\/([a-f0-9]{32})$/);
     if (l) {
       if (Number(req.headers.get("content-length") ?? "0") > 4096) return json({ error: "too large" }, 413);
+      const body = req.method === "PUT" ? await boundedBody(req, 4096) : "";
+      if (body === null) return json({ error: "too large" }, 413);
       const box = env.VAULTS.get(env.VAULTS.idFromName("link:" + l[1]));
-      return box.link(req.method, req.method === "PUT" ? (await req.text()).slice(0, 4096) : "");
+      return box.link(req.method, body);
     }
     const m = url.pathname.match(/^\/vault-sync\/v\/([a-f0-9]{32})(\/envelope)?$/);
     if (!m) return json({ error: "not found" }, 404);
     const len = Number(req.headers.get("content-length") ?? "0");
     if (len > MAX) return json({ error: "too large" }, 413);
+    const body = req.method === "PUT" ? await boundedBody(req, MAX) : "";
+    if (body === null) return json({ error: "too large" }, 413);
     const stub = env.VAULTS.get(env.VAULTS.idFromName(m[1]));
-    return stub.handle(req.method, !!m[2], req.headers.get("authorization") ?? "", req.method === "PUT" ? await req.text() : "");
+    return stub.handle(req.method, !!m[2], req.headers.get("authorization") ?? "", body);
   },
 };
 
@@ -41,6 +65,17 @@ function sameHex(a: string, b: string): boolean {
   let x = 0;
   for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return x === 0;
+}
+
+// Strip legacy password wraps on reads as well as new writes. A leaked sync code must
+// not yield an offline master-password verifier, even for a vault stored before this change.
+function recoveryEnvelope(encoded: string): string | null {
+  try {
+    const e = JSON.parse(atob(encoded)) as Record<string, unknown>;
+    if (e.version !== 1 || typeof e.salt !== "string" || typeof e.recoveryWrap !== "string" ||
+        atob(e.salt).length !== 16 || atob(e.recoveryWrap).length !== 60) return null;
+    return btoa(JSON.stringify({ version: 1, salt: e.salt, recoveryWrap: e.recoveryWrap }));
+  } catch { return null; }
 }
 
 export class VaultBox extends DurableObject<Env> {
@@ -98,7 +133,14 @@ export class VaultBox extends DurableObject<Env> {
     this.init();
     if (this.limited()) return json({ error: "slow down" }, 429);
     const row = this.row();
-    if (method === "GET" && envelopeOnly) return row ? json({ envelope: row.envelope }) : json({ error: "no vault" }, 404);
+    const published = row ? recoveryEnvelope(row.envelope) : null;
+    if (row && published && published !== row.envelope) {
+      this.sql.exec(`UPDATE box SET envelope = ? WHERE k = 1`, published);
+    }
+    if (method === "GET" && envelopeOnly) {
+      if (!row) return json({ error: "no vault" }, 404);
+      return published ? json({ envelope: published }) : json({ error: "corrupt envelope" }, 500);
+    }
 
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     if (token.length < 32) return json({ error: "unauthorized" }, 401);
@@ -114,15 +156,17 @@ export class VaultBox extends DurableObject<Env> {
     let b: { version: number; payload: string; envelope: string };
     try { b = JSON.parse(body); } catch { return json({ error: "bad json" }, 400); }
     if (typeof b.payload !== "string" || typeof b.envelope !== "string" || typeof b.version !== "number") return json({ error: "bad body" }, 400);
+    const envelope = recoveryEnvelope(b.envelope);
+    if (!envelope) return json({ error: "bad envelope" }, 400);
 
     if (!row) {
-      this.sql.exec(`INSERT INTO box (k, token_hash, version, payload, envelope, updated) VALUES (1, ?, 1, ?, ?, ?)`, hash, b.payload, b.envelope, Date.now());
+      this.sql.exec(`INSERT INTO box (k, token_hash, version, payload, envelope, updated) VALUES (1, ?, 1, ?, ?, ?)`, hash, b.payload, envelope, Date.now());
       return json({ version: 1 });
     }
     if (!sameHex(hash, row.token_hash)) return json({ error: "unauthorized" }, 401);
     if (b.version !== row.version) return json({ error: "conflict", version: row.version, payload: row.payload }, 409);
     const v = row.version + 1;
-    this.sql.exec(`UPDATE box SET version = ?, payload = ?, envelope = ?, updated = ? WHERE k = 1`, v, b.payload, b.envelope, Date.now());
+    this.sql.exec(`UPDATE box SET version = ?, payload = ?, envelope = ?, updated = ? WHERE k = 1`, v, b.payload, envelope, Date.now());
     return json({ version: v });
   }
 }

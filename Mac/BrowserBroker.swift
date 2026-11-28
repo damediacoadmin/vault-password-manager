@@ -117,6 +117,9 @@ final class BrowserBroker: ObservableObject {
             return ok(["logins": hits.sorted(by: Self.order).prefix(40).map(summary)])
 
         case "fill":
+            guard URLComponents(string: url)?.scheme?.lowercased() == "https" else {
+                return fail("Vault fills saved logins only on secure websites.", code: "denied")
+            }
             guard let id = req["id"].flatMap(UUID.init), let item = store.items.first(where: { $0.id == id }) else {
                 return fail("That login is gone.")
             }

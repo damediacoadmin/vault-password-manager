@@ -26,6 +26,7 @@ enum DashlaneImport {
     }
 
     static func read(data: Data, filename: String) throws -> Result {
+        guard data.count <= Zip.maxArchiveBytes else { throw ImportError.unreadable }
         var files: [(String, Data)] = []
         if data.starts(with: [0x50, 0x4B, 0x03, 0x04]) {
             files = try Zip.entries(data).filter { $0.0.lowercased().hasSuffix(".csv") || $0.0.lowercased().hasSuffix(".json") }
@@ -192,7 +193,11 @@ enum CSV {
 /// Minimal in-memory ZIP reader (stored and deflate entries) so the export never has to be
 /// unpacked to disk.
 enum Zip {
+    static let maxArchiveBytes = 64 * 1024 * 1024
+    private static let maxEntryBytes = 16 * 1024 * 1024
+
     static func entries(_ data: Data) throws -> [(String, Data)] {
+        guard data.count >= 22, data.count <= maxArchiveBytes else { throw DashlaneImport.ImportError.unreadable }
         let b = [UInt8](data)
         func u16(_ o: Int) -> Int { Int(b[o]) | Int(b[o + 1]) << 8 }
         func u32(_ o: Int) -> Int { u16(o) | u16(o + 2) << 16 }
@@ -207,19 +212,27 @@ enum Zip {
         let count = u16(eocd + 10)
         var p = u32(eocd + 16)
         var out: [(String, Data)] = []
+        var expanded = 0
         for _ in 0..<count {
-            guard p + 46 <= b.count, u32(p) == 0x02014B50 else { throw DashlaneImport.ImportError.unreadable }
+            guard p <= b.count - 46, u32(p) == 0x02014B50 else { throw DashlaneImport.ImportError.unreadable }
             let method = u16(p + 10), csize = u32(p + 20), usize = u32(p + 24)
             let nlen = u16(p + 28), xlen = u16(p + 30), clen = u16(p + 32), local = u32(p + 42)
+            guard nlen <= b.count - (p + 46), xlen <= b.count - (p + 46 + nlen),
+                  clen <= b.count - (p + 46 + nlen + xlen) else { throw DashlaneImport.ImportError.unreadable }
             let name = String(decoding: b[(p + 46)..<(p + 46 + nlen)], as: UTF8.self)
             p += 46 + nlen + xlen + clen
-            guard !name.hasSuffix("/"), local + 30 <= b.count else { continue }
+            guard !name.hasSuffix("/") else { continue }
+            guard usize <= maxEntryBytes, expanded <= maxArchiveBytes - usize,
+                  local <= b.count - 30, u32(local) == 0x04034B50 else { throw DashlaneImport.ImportError.unreadable }
             let start = local + 30 + u16(local + 26) + u16(local + 28)
-            guard start + csize <= b.count else { throw DashlaneImport.ImportError.unreadable }
+            guard start <= b.count, csize <= b.count - start else { throw DashlaneImport.ImportError.unreadable }
             let comp = Data(b[start..<(start + csize)])
             switch method {
-            case 0: out.append((name, comp))
-            case 8: out.append((name, try inflate(comp, size: usize)))
+            case 0:
+                guard csize == usize else { throw DashlaneImport.ImportError.unreadable }
+                out.append((name, comp)); expanded += usize
+            case 8:
+                out.append((name, try inflate(comp, size: usize))); expanded += usize
             default: continue
             }
         }
@@ -228,6 +241,7 @@ enum Zip {
 
     static func inflate(_ src: Data, size: Int) throws -> Data {
         guard size > 0 else { return Data() }
+        guard size <= maxEntryBytes else { throw DashlaneImport.ImportError.unreadable }
         var dst = Data(count: size)
         let n = dst.withUnsafeMutableBytes { d in
             src.withUnsafeBytes { s in
