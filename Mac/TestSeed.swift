@@ -9,6 +9,7 @@ enum TestSeed {
         if ProcessInfo.processInfo.environment["VAULT_TEST_CLEANUP"] == "1" {
             store.eraseEverything()
             for k in ["browserPairs", "genOptions", "lockout", "afTrace"] { VaultKeychain.delete(k) }
+            for k in [Sync.enabledKey, Sync.deviceIDKey] { UserDefaults.standard.removeObject(forKey: k) }
             exit(0)
         }
         NSApp.setActivationPolicy(.prohibited)
@@ -16,13 +17,21 @@ enum TestSeed {
         let env = ProcessInfo.processInfo.environment
         if let id = env["VAULT_TEST_SYNC_JOIN"], let recovery = env["VAULT_TEST_RECOVERY"] {
             act { try await Sync.join(code: id, recoveryCode: recovery, master: master, store: store, useBiometrics: false)
-                print("JOINED \(Sync.vaultID(store.syncKey!))") }; return
+                print("JOINED \(Sync.vaultID(store.syncKey!))")
+                print("LOCAL_REVISION \(store.payload.syncRevision.map { String($0) } ?? "legacy")") }; return
         }
         if let link = env["VAULT_TEST_LINK"] { act { try store.unlock(master: master); guard let r = ChromeLink.parse(link) else { throw VaultError.corrupt }
             let code = try await ChromeLink.send(r, browserCode: env["VAULT_TEST_BROWSER_CODE"] ?? "", store: store, deviceName: "Test iPhone"); print("LINKED \(code)") }; return }
         if env["VAULT_TEST_PULL"] == "1" { act { try store.unlock(master: master); try await dump(store) }; return }
         if env["VAULT_TEST_SYNC_NOW"] == "1" { act { try store.unlock(master: master)
             let sync = Sync(store: store); sync.enabled = true; await sync.syncNow(); print("SYNC \(sync.status)") }; return }
+        if env["VAULT_TEST_ROTATE"] == "1" { act { try store.unlock(master: master)
+            let sync = Sync(store: store); sync.enabled = true
+            let result = try await sync.rotate(master: env["VAULT_TEST_MASTER"] ?? master)
+            print("ROTATED \(Sync.vaultID(store.syncKey!))")
+            print("TEST_TOKEN \(Sync.token(store.syncKey!))")
+            print("RECOVERY \(result.recoveryCode)")
+        }; return }
         store.eraseEverything()
         VaultKeychain.delete("browserPairs")
         let recovery = try? store.create(master: master, useBiometrics: false)

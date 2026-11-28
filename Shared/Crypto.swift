@@ -215,6 +215,11 @@ extension JSONDecoder {
 /// group shared by the app and its AutoFill extension, readable only while the device is
 /// unlocked, and never synced or backed up to another device.
 enum VaultKeychain {
+    private struct VaultSlot: Codable {
+        var index: Int
+        var checkpoint: Data?
+    }
+
     static let service = TestMode.isOn ? "com.damediaco.vault.test" : "com.damediaco.vault"
     static var accessGroup: String? = {
         // Team-prefixed group from the entitlements; nil in unsigned test runs.
@@ -232,7 +237,23 @@ enum VaultKeychain {
         return q
     }
 
+    private static func activeSlot() throws -> VaultSlot {
+        guard let data = try rawRead("vaultActiveSlot") else { return VaultSlot(index: 0, checkpoint: nil) }
+        let slot = try JSONDecoder().decode(VaultSlot.self, from: data)
+        guard slot.index == 0 || slot.index == 1 else { throw VaultError.corrupt }
+        return slot
+    }
+
+    private static func slotted(_ account: String, index: Int) -> String {
+        (account == "vault" || account == "envelope") && index == 1 ? account + ".2" : account
+    }
+
     static func read(_ account: String) throws -> Data? {
+        let mapped = (account == "vault" || account == "envelope") ? slotted(account, index: try activeSlot().index) : account
+        return try rawRead(mapped)
+    }
+
+    private static func rawRead(_ account: String) throws -> Data? {
         var q = base(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -244,6 +265,11 @@ enum VaultKeychain {
     }
 
     static func write(_ account: String, _ data: Data) throws {
+        let mapped = (account == "vault" || account == "envelope") ? slotted(account, index: try activeSlot().index) : account
+        try rawWrite(mapped, data)
+    }
+
+    private static func rawWrite(_ account: String, _ data: Data) throws {
         let q = base(account)
         let attrs: [String: Any] = [kSecValueData as String: data,
                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
@@ -257,6 +283,37 @@ enum VaultKeychain {
     }
 
     static func delete(_ account: String) {
+        let mapped = (account == "vault" || account == "envelope") ? slotted(account, index: (try? activeSlot().index) ?? 0) : account
+        rawDelete(mapped)
+    }
+
+    private static func rawDelete(_ account: String) {
         SecItemDelete(base(account) as CFDictionary)
+    }
+
+    /// Write both pieces to the inactive slot, then switch one Keychain pointer. A crash leaves
+    /// either the complete old vault or the complete new one active, never a mixed pair.
+    static func rotateVault(envelope: Data, sealed: Data, checkpoint: Data?) throws {
+        let old = try activeSlot()
+        let next = 1 - old.index
+        try rawWrite(slotted("envelope", index: next), envelope)
+        try rawWrite(slotted("vault", index: next), sealed)
+        guard try rawRead(slotted("envelope", index: next)) == envelope,
+              try rawRead(slotted("vault", index: next)) == sealed else { throw VaultError.corrupt }
+        try rawWrite("vaultActiveSlot", JSONEncoder().encode(VaultSlot(index: next, checkpoint: checkpoint)))
+        rawDelete(slotted("envelope", index: old.index))
+        rawDelete(slotted("vault", index: old.index))
+    }
+
+    static func readCheckpoint() throws -> Data? { try activeSlot().checkpoint }
+
+    static func writeCheckpoint(_ data: Data) throws {
+        var slot = try activeSlot()
+        slot.checkpoint = data
+        try rawWrite("vaultActiveSlot", JSONEncoder().encode(slot))
+    }
+
+    static func eraseVault() {
+        for account in ["vault", "vault.2", "envelope", "envelope.2", "vaultActiveSlot"] { rawDelete(account) }
     }
 }

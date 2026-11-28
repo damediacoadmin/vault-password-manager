@@ -2,6 +2,7 @@
 //   GET  /vault-sync/v/:id/envelope   -> recovery-code wrap only (needed to join a new device)
 //   GET  /vault-sync/v/:id            -> { version, payload } (Bearer token required)
 //   PUT  /vault-sync/v/:id            -> body { version, payload, envelope, tokenHash? } (Bearer token required)
+//   DELETE /vault-sync/v/:id          -> retire an old sync identity at an expected version (Bearer token required)
 //   PUT  /vault-sync/link/:channel    -> one sealed hand-off from the iPhone to a browser being linked (max 4 KB, 10 min)
 //   GET  /vault-sync/link/:channel    -> returns that hand-off once, then deletes it (404 until it arrives)
 // The link hand-off is sealed to a key that only the waiting browser holds, so the server cannot read it.
@@ -48,7 +49,8 @@ export default {
     if (!m) return json({ error: "not found" }, 404);
     const len = Number(req.headers.get("content-length") ?? "0");
     if (len > MAX) return json({ error: "too large" }, 413);
-    const body = req.method === "PUT" ? await boundedBody(req, MAX) : "";
+    const body = req.method === "PUT" ? await boundedBody(req, MAX)
+      : req.method === "DELETE" ? await boundedBody(req, 128) : "";
     if (body === null) return json({ error: "too large" }, 413);
     const stub = env.VAULTS.get(env.VAULTS.idFromName(m[1]));
     return stub.handle(req.method, !!m[2], req.headers.get("authorization") ?? "", body);
@@ -87,6 +89,7 @@ export class VaultBox extends DurableObject<Env> {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS box (k INTEGER PRIMARY KEY CHECK (k = 1), token_hash TEXT NOT NULL,
       version INTEGER NOT NULL, payload TEXT NOT NULL, envelope TEXT NOT NULL, updated INTEGER NOT NULL)`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS hits (t INTEGER NOT NULL)`);
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS retired (k INTEGER PRIMARY KEY CHECK (k = 1), at INTEGER NOT NULL)`);
     this.ready = true;
   }
 
@@ -132,6 +135,10 @@ export class VaultBox extends DurableObject<Env> {
   async handle(method: string, envelopeOnly: boolean, auth: string, body: string): Promise<Response> {
     this.init();
     if (this.limited()) return json({ error: "slow down" }, 429);
+    if (this.sql.exec(`SELECT k FROM retired WHERE k = 1`).toArray().length) {
+      this.sql.exec(`DELETE FROM box WHERE k = 1`);
+      return json({ error: "retired" }, 410);
+    }
     const row = this.row();
     const published = row ? recoveryEnvelope(row.envelope) : null;
     if (row && published && published !== row.envelope) {
@@ -145,6 +152,19 @@ export class VaultBox extends DurableObject<Env> {
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     if (token.length < 32) return json({ error: "unauthorized" }, 401);
     const hash = await sha256(token);
+
+    if (method === "DELETE" && !envelopeOnly) {
+      if (!row) return json({ error: "no vault" }, 404);
+      if (!sameHex(hash, row.token_hash)) return json({ error: "unauthorized" }, 401);
+      let expected: { version?: unknown };
+      try { expected = JSON.parse(body); } catch { return json({ error: "bad json" }, 400); }
+      if (!Number.isSafeInteger(expected.version) || (expected.version as number) < 1) return json({ error: "bad version" }, 400);
+      if (expected.version !== row.version) return json({ error: "conflict", version: row.version }, 409);
+      // The tombstone must survive forever so an old device cannot recreate this identity.
+      this.sql.exec(`INSERT INTO retired (k, at) VALUES (1, ?)`, Date.now());
+      this.sql.exec(`DELETE FROM box WHERE k = 1`);
+      return json({ retired: true });
+    }
 
     if (method === "GET") {
       if (!row) return json({ error: "no vault" }, 404);

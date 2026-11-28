@@ -22,7 +22,8 @@ try {
   const seeded = await phone({ VAULT_TEST_SYNC: "1" });
   const id = seeded.match(/UPLOADED ([a-f0-9]{32})/)?.[1];
   const token = seeded.match(/TEST_TOKEN ([a-f0-9]{64})/)?.[1];
-  assert(id && token);
+  const recovery = seeded.match(/RECOVERY ([A-Z0-9-]+)/)?.[1];
+  assert(id && token && recovery);
   const route = `/vault-sync/v/${id}`;
   const headers = { authorization: `Bearer ${token}` };
   const old = await fetch(`${worker}${route}`, { headers }).then((r) => r.json());
@@ -60,7 +61,12 @@ try {
   assert.match(forged, /SYNC Rollback detected/, "the client must reject an old ciphertext with a forged higher version");
   const afterForged = await fetch(`${worker}${route}`, { headers }).then((r) => r.json());
   assert.equal(afterForged.version, current.version, "forged version rejection must not write over the current vault");
-  console.log("The existing device rejected old ciphertext with both old and forged higher versions");
+  await phone({ VAULT_TEST_CLEANUP: "1" });
+  replayResponse = old;
+  const joined = await phone({ VAULT_TEST_SYNC_JOIN: id, VAULT_TEST_RECOVERY: recovery }, proxyURL);
+  assert.match(joined, new RegExp(`JOINED ${id}`));
+  assert.match(joined, /LOCAL_REVISION legacy/, "a new device with no trusted checkpoint still accepts a replayed old vault");
+  console.log("Existing devices rejected replayed ciphertext; a new device without a trusted checkpoint accepted it");
 } finally {
   if (server) { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
   await phone({ VAULT_TEST_CLEANUP: "1" });

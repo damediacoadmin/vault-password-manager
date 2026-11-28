@@ -51,6 +51,7 @@ struct SyncPanel: View {
     @ObservedObject var sync: Sync
     @State private var joining = false
     @State private var linkingChrome = false
+    @State private var rotating = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -105,6 +106,18 @@ struct SyncPanel: View {
                     .buttonStyle(.plain)
                     #endif
                     Hairline()
+                    Button { rotating = true } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Rotate vault key and recovery code").font(.plex(15)).foregroundStyle(Ink.text)
+                                Text("Disconnect old devices and replace the saved recovery code").font(.plex(12)).foregroundStyle(Ink.muted)
+                            }
+                            Spacer(); Text("›").foregroundStyle(Ink.muted)
+                        }
+                        .padding(.horizontal, 16).frame(minHeight: 60).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Hairline()
                     Button { joining = true } label: {
                         HStack { Text("Join a vault from another device").font(.plex(15)).foregroundStyle(Ink.text); Spacer(); Text("›").foregroundStyle(Ink.muted) }
                             .padding(.horizontal, 16).frame(minHeight: 52).contentShape(Rectangle())
@@ -114,6 +127,7 @@ struct SyncPanel: View {
             }
         }
         .sheet(isPresented: $joining) { JoinVaultView(sync: sync) { joining = false } }
+        .sheet(isPresented: $rotating) { RotateVaultView(sync: sync) { rotating = false } }
         #if os(iOS) && VAULT_APP
         .fullScreenCover(isPresented: $linkingChrome) { LinkChromeView(sync: sync) { linkingChrome = false } }
         #endif
@@ -126,6 +140,55 @@ struct SyncPanel: View {
             Spacer()
             Text(me ? "now" : d.lastSeen.formatted(.relative(presentation: .named))).font(.mono(12)).foregroundStyle(Ink.muted)
         }
+    }
+}
+
+struct RotateVaultView: View {
+    @ObservedObject var sync: Sync
+    var done: () -> Void
+    @State private var master = ""
+    @State private var result: Sync.RotationResult?
+    @State private var working = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Eyebrow("Rotate vault key")
+            Text(result == nil ? "Replace your vault key and recovery code" : "Save your new recovery code")
+                .font(.plex(24, .semibold)).foregroundStyle(Ink.text)
+            if let result {
+                Text(result.recoveryCode).font(.mono(18, .medium)).foregroundStyle(Ink.amber).textSelection(.enabled)
+                    .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6))
+                Text("Write this code down and keep it offline. Your previous recovery code no longer opens the current vault.")
+                    .font(.plex(14)).foregroundStyle(Ink.mid)
+                Button("I saved the new code", action: done).buttonStyle(InkButtonStyle(kind: .primary))
+            } else {
+                Text("This creates a new vault key and recovery code. Other phones, Macs, and Chrome must rejoin or relink. Old offline copies and server backups may still contain earlier passwords.")
+                    .font(.plex(14)).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
+                SecureField("Current master password", text: $master)
+                    .textFieldStyle(.plain).font(.mono(16)).foregroundStyle(Ink.text)
+                    .padding(.horizontal, 14).frame(height: 48)
+                    .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6))
+                if let error { Text(error).font(.plex(13)).foregroundStyle(Ink.red) }
+                HStack(spacing: 8) {
+                    Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary))
+                    Button(working ? "Rotating..." : "Rotate key and code") {
+                        working = true; error = nil
+                        Task {
+                            do { result = try await sync.rotate(master: master); master = "" }
+                            catch { self.error = error.localizedDescription }
+                            working = false
+                        }
+                    }
+                    .buttonStyle(InkButtonStyle(kind: .primary)).disabled(working || master.isEmpty)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20).frame(minWidth: 380)
+        .background(Ink.bg).preferredColorScheme(.dark)
+        .interactiveDismissDisabled(result != nil)
     }
 }
 

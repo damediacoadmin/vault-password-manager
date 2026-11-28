@@ -112,6 +112,7 @@ async function pull(force) {
     const ph = await linked();
     const r = await fetch(`${SYNC}v/${ph.id}`, { headers: { authorization: `Bearer ${await authToken(keyRaw)}` }, cache: "no-store" });
     if (r.status === 404) throw new Error("Your iPhone has not synced this vault yet. Turn on Sync in Vault on your iPhone.");
+    if (r.status === 410) { await lock(); throw new Error("Link Chrome again. This vault key was rotated."); }
     if (!r.ok) throw new Error("Could not reach the sync server.");
     const { version, payload: sealedB64 } = await r.json();
     const remote = await checkedRemote(ph, version, sealedB64);
@@ -129,7 +130,8 @@ async function checkedRemote(ph, version, sealedB64) {
     throw new Error("Sync rollback detected. Your local vault was not changed.");
   }
   const remote = JSON.parse(dec.decode(await open(unb64(sealedB64), await aesKey(keyRaw), "vault-v1")));
-  if (remote.syncRevision !== version && (remote.syncRevision !== undefined || ph.syncPinned)) {
+  if (remote.syncRevision !== version && (remote.syncRevision !== undefined || ph.syncPinned ||
+      (ph.version && version !== ph.version))) {
     throw new Error("Sync rollback detected. Your local vault was not changed.");
   }
   return remote;
@@ -322,7 +324,8 @@ export async function command(cmd, req) {
       return { ok: true, state: "unlocked" };
     } catch (e) {
       if (/Link Chrome again/.test(e.message)) return { ok: false, code: "relink", error: e.message };
-      return { ok: false, code: "wrong", error: /different|sync|iPhone/.test(e.message) ? e.message : "Wrong master password." };
+      if (/different|sync|rollback|iPhone/i.test(e.message)) return { ok: false, code: "error", error: e.message };
+      return { ok: false, code: "wrong", error: "Wrong master password." };
     }
   }
   let p;
