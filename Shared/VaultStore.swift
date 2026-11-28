@@ -103,6 +103,13 @@ final class VaultStore: ObservableObject {
         try VaultKeychain.write("envelope", JSONEncoder.vault.encode(env))
     }
 
+    func verifyMaster(_ master: String) throws {
+        guard let current = key, state == .unlocked else { throw VaultError.noVault }
+        let unwrapped = try VaultCrypto.unwrap(loadEnvelope(), master: master)
+        guard unwrapped.withUnsafeBytes({ Data($0) }) == current.withUnsafeBytes({ Data($0) })
+        else { throw VaultError.wrongPassword }
+    }
+
     func setAutoLock(_ seconds: Int) {
         UserDefaults.standard.set(seconds, forKey: "autoLockSeconds")
         mutate { $0.autoLockSeconds = seconds }
@@ -197,16 +204,26 @@ final class VaultStore: ObservableObject {
     }
 
     /// Replaces local state with a vault fetched from another device (already unlocked by the caller).
-    func adopt(envelope remoteEnvelope: Envelope, key k: SymmetricKey, payload remote: VaultPayload, useBiometrics: Bool) throws {
+    func adopt(envelope remoteEnvelope: Envelope, key k: SymmetricKey, payload remote: VaultPayload,
+               useBiometrics: Bool, checkpoint: Data? = nil) throws {
         var env = remoteEnvelope
         if useBiometrics, VaultCrypto.biometryAvailable { try VaultCrypto.addBiometrics(&env, vaultKey: k) }
         let local = state == .unlocked ? payload : nil
-        key = k; self.envelope = env
-        payload = remote
-        if let local { payload = Sync.merge(payload, local) }
-        try VaultKeychain.write("envelope", JSONEncoder.vault.encode(env))
-        try persist()
+        let joined = local.map { Sync.merge(remote, $0) } ?? remote
+        try VaultKeychain.rotateVault(envelope: JSONEncoder.vault.encode(env),
+                                     sealed: VaultCrypto.sealPayload(joined, key: k), checkpoint: checkpoint)
+        key = k; self.envelope = env; payload = joined
         state = .unlocked
+        onChange?(payload)
+    }
+
+    func installRotation(key newKey: SymmetricKey, envelope newEnvelope: Envelope, payload newPayload: VaultPayload,
+                         checkpoint: Data?) throws {
+        guard state == .unlocked, key != nil else { throw VaultError.noVault }
+        try VaultKeychain.rotateVault(envelope: JSONEncoder.vault.encode(newEnvelope),
+                                     sealed: VaultCrypto.sealPayload(newPayload, key: newKey),
+                                     checkpoint: checkpoint)
+        key = newKey; envelope = newEnvelope; payload = newPayload
         onChange?(payload)
     }
 
@@ -242,8 +259,9 @@ final class VaultStore: ObservableObject {
 
     /// Erases the vault from this device. Used only from Settings with confirmation.
     func eraseEverything() {
-        VaultKeychain.delete("vault")
-        VaultKeychain.delete("envelope")
+        VaultKeychain.eraseVault()
+        VaultKeychain.delete("syncCheckpoint")
+        UserDefaults.standard.removeObject(forKey: Sync.versionKey)
         key = nil; envelope = nil; payload = VaultPayload(); state = .empty
     }
 }

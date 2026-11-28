@@ -15,7 +15,11 @@ Build first: `xcodebuild -project Vault.xcodeproj -scheme VaultMac -configuratio
 Start the worker from `sync-worker/` with `npx wrangler dev --local --port 8787` before the iPhone-link test.
 The local security regressions `security_envelope_test.mjs`, `security_link_hijack_test.mjs`,
 `security_link_roundtrip_test.mjs`, `security_native_join_test.mjs`, and
-`security_worker_size_test.mjs` also use this Worker. The native tests use a Debug
+`security_worker_size_test.mjs` also use this Worker. Run `security_rollback_test.mjs`
+and `security_rotation_test.mjs` against the same local Worker to verify replay
+handling, key rotation, recovery-code replacement, conditional retirement, and
+crash recovery. `security_chrome_rollback_test.mjs` mocks fetch and never reaches
+the network. The native tests use a Debug
 `VAULT_TEST_MODE=1` vault and clean it up with `VAULT_TEST_CLEANUP=1`.
 The Chrome tests use a temporary local HTTPS certificate and need `playwright-core` on `NODE_PATH` and Chrome for Testing
 (https://googlechromelabs.github.io/chrome-for-testing/). Afterwards, wipe the test vault with

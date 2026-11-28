@@ -97,6 +97,7 @@ async function ready(refresh = false) {
   if (!payload) {
     const ph = await linked();
     payload = JSON.parse(dec.decode(await open(unb64(ph.sealed), await aesKey(keyRaw), "vault-v1")));
+    if (ph.syncPinned && payload.syncRevision !== ph.version) throw new Error("Sync rollback detected. Your local vault was not changed.");
   }
   pull(false).catch(() => {});   // refresh in the background, at most every 30 seconds
   return payload;
@@ -111,31 +112,52 @@ async function pull(force) {
     const ph = await linked();
     const r = await fetch(`${SYNC}v/${ph.id}`, { headers: { authorization: `Bearer ${await authToken(keyRaw)}` }, cache: "no-store" });
     if (r.status === 404) throw new Error("Your iPhone has not synced this vault yet. Turn on Sync in Vault on your iPhone.");
+    if (r.status === 410) { await lock(); throw new Error("Link Chrome again. This vault key was rotated."); }
     if (!r.ok) throw new Error("Could not reach the sync server.");
     const { version, payload: sealedB64 } = await r.json();
-    const remote = JSON.parse(dec.decode(await open(unb64(sealedB64), await aesKey(keyRaw), "vault-v1")));
+    const remote = await checkedRemote(ph, version, sealedB64);
     payload = payload ? merge(payload, remote) : remote;
-    await setLinked({ ...ph, version, sealed: sealedB64, syncedAt: Date.now() });
+    await setLinked({ ...ph, version, sealed: sealedB64, syncPinned: remote.syncRevision === version, syncedAt: Date.now() });
     lastPull = Date.now();
     if (!ph.seenAt || Date.now() - ph.seenAt > 6 * 3600 * 1000) await touchDevice();
   })().finally(() => { pulling = null; });
   return pulling;
 }
 
+async function checkedRemote(ph, version, sealedB64) {
+  if (ph.version && (version < ph.version ||
+      (version === ph.version && ph.sealed && ph.sealed !== sealedB64))) {
+    throw new Error("Sync rollback detected. Your local vault was not changed.");
+  }
+  const remote = JSON.parse(dec.decode(await open(unb64(sealedB64), await aesKey(keyRaw), "vault-v1")));
+  if (remote.syncRevision !== version && (remote.syncRevision !== undefined || ph.syncPinned ||
+      (ph.version && version !== ph.version))) {
+    throw new Error("Sync rollback detected. Your local vault was not changed.");
+  }
+  return remote;
+}
+
 async function push() {
   for (let i = 0; i < 3; i++) {
     const ph = await linked();
-    const sealed = b64(await seal(enc.encode(JSON.stringify(payload)), await aesKey(keyRaw), "vault-v1"));
+    const outgoing = { ...payload, syncRevision: ph.version + 1 };
+    const sealed = b64(await seal(enc.encode(JSON.stringify(outgoing)), await aesKey(keyRaw), "vault-v1"));
     const r = await fetch(`${SYNC}v/${ph.id}`, {
       method: "PUT", cache: "no-store",
       headers: { authorization: `Bearer ${await authToken(keyRaw)}`, "content-type": "application/json" },
       body: JSON.stringify({ version: ph.version, payload: sealed, envelope: recoveryEnvelope(ph.envelope) }),
     });
-    if (r.ok) { const { version } = await r.json(); await setLinked({ ...ph, version, sealed, syncedAt: Date.now() }); return; }
+    if (r.ok) {
+      const { version } = await r.json();
+      if (version !== ph.version + 1) throw new Error("Sync rollback detected. Your local vault was not changed.");
+      payload = outgoing;
+      await setLinked({ ...ph, version, sealed, syncPinned: true, syncedAt: Date.now() }); return;
+    }
     if (r.status === 409) {
       const c = await r.json();
-      payload = merge(payload, JSON.parse(dec.decode(await open(unb64(c.payload), await aesKey(keyRaw), "vault-v1"))));
-      await setLinked({ ...ph, version: c.version });
+      const remote = await checkedRemote(ph, c.version, c.payload);
+      payload = merge(payload, remote);
+      await setLinked({ ...ph, version: c.version, sealed: c.payload, syncPinned: remote.syncRevision === c.version });
       continue;
     }
     throw new Error("Could not save to the sync server.");
@@ -302,7 +324,8 @@ export async function command(cmd, req) {
       return { ok: true, state: "unlocked" };
     } catch (e) {
       if (/Link Chrome again/.test(e.message)) return { ok: false, code: "relink", error: e.message };
-      return { ok: false, code: "wrong", error: /different|sync|iPhone/.test(e.message) ? e.message : "Wrong master password." };
+      if (/different|sync|rollback|iPhone/i.test(e.message)) return { ok: false, code: "error", error: e.message };
+      return { ok: false, code: "wrong", error: "Wrong master password." };
     }
   }
   let p;

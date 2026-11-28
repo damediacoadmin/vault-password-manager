@@ -1,6 +1,12 @@
 import Foundation
 import CryptoKit
 
+private struct SyncCheckpoint: Codable {
+    var id: String
+    var version: Int
+    var digest: Data
+}
+
 /// End-to-end encrypted sync through Cloudflare. The server stores only the sealed vault and the
 /// recovery-code wrap. The vault ID and the server password are derived from the vault key, so
 /// only a device that has unlocked the vault can read or write it.
@@ -21,7 +27,11 @@ final class Sync: ObservableObject {
     }()
     static var configured: Bool { base.host != "sync.invalid" }
 
-    @Published var enabled = UserDefaults.standard.bool(forKey: "syncEnabled")
+    static let enabledKey = TestMode.isOn ? "testSyncEnabled" : "syncEnabled"
+    static let versionKey = TestMode.isOn ? "testSyncVersion" : "syncVersion"
+    static let deviceIDKey = TestMode.isOn ? "testSyncDeviceID" : "syncDeviceID"
+
+    @Published var enabled = UserDefaults.standard.bool(forKey: Sync.enabledKey)
     @Published var status = "Off"
     @Published var lastSynced: Date?
     @Published var state: LinkState = .off
@@ -29,8 +39,8 @@ final class Sync: ObservableObject {
     private var pollTimer: Timer?
 
     static var deviceID: String {
-        if let s = UserDefaults.standard.string(forKey: "syncDeviceID") { return s }
-        let s = UUID().uuidString; UserDefaults.standard.set(s, forKey: "syncDeviceID"); return s
+        if let s = UserDefaults.standard.string(forKey: deviceIDKey) { return s }
+        let s = UUID().uuidString; UserDefaults.standard.set(s, forKey: deviceIDKey); return s
     }
     static var thisDevice: SyncedDevice {
         #if os(iOS)
@@ -63,16 +73,43 @@ final class Sync: ObservableObject {
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.enabled, self.store.state == .unlocked else { return }
+                guard let self else { return }
+                guard self.enabled, self.store.state == .unlocked else { return }
                 await self.syncNow()
             }
         }
     }
 
     let store: VaultStore
-    private var version = UserDefaults.standard.integer(forKey: "syncVersion")
+    private var version = UserDefaults.standard.integer(forKey: Sync.versionKey)
     private var pushTask: Task<Void, Never>?
     private var busy = false
+
+    enum SyncError: LocalizedError {
+        case rollback, retired
+        var errorDescription: String? {
+            switch self {
+            case .rollback: return "Rollback detected. The sync server returned an older or mismatched vault."
+            case .retired: return "This vault copy was retired. Rejoin from an active device."
+            }
+        }
+    }
+
+    enum RotationError: LocalizedError {
+        case busy, serverUnavailable, changed, uploadFailed
+        var errorDescription: String? {
+            switch self {
+            case .busy: return "Wait for the current sync to finish, then try again."
+            case .serverUnavailable: return "The sync server is needed to retire the old vault copy. Try again when it is available."
+            case .changed: return "The vault changed during rotation. Try again."
+            case .uploadFailed: return "The new vault could not be saved to the sync server. Your old vault is still active."
+            }
+        }
+    }
+
+    struct RotationResult {
+        var recoveryCode: String
+    }
 
     init(store: VaultStore) {
         self.store = store
@@ -92,6 +129,42 @@ final class Sync: ObservableObject {
             .withUnsafeBytes { Data($0) }.map { String(format: "%02x", $0) }.joined()
     }
 
+    private static func checkpoint(for id: String) throws -> SyncCheckpoint? {
+        guard let data = try VaultKeychain.readCheckpoint() else { return nil }
+        let saved = try JSONDecoder().decode(SyncCheckpoint.self, from: data)
+        return saved.id == id ? saved : nil
+    }
+
+    private static func checkedRemote(version: Int, sealed: Data, id: String, key: SymmetricKey) throws -> VaultPayload {
+        let pinned = try checkpoint(for: id)
+        if let pinned, version < pinned.version ||
+            (version == pinned.version && Data(SHA256.hash(data: sealed)) != pinned.digest) { throw SyncError.rollback }
+        let payload = try VaultCrypto.openPayload(sealed, key: key)
+        // A pinned legacy ciphertext can be read again unchanged until the first upgraded write.
+        if let revision = payload.syncRevision { guard revision == version else { throw SyncError.rollback } }
+        else if let pinned, version != pinned.version { throw SyncError.rollback }
+        return payload
+    }
+
+    private static func checkpointData(id: String, version: Int, sealed: Data) throws -> Data {
+        let value = SyncCheckpoint(id: id, version: version, digest: Data(SHA256.hash(data: sealed)))
+        return try JSONEncoder().encode(value)
+    }
+
+    private static func pin(id: String, version: Int, sealed: Data) throws {
+        try VaultKeychain.writeCheckpoint(checkpointData(id: id, version: version, sealed: sealed))
+    }
+
+    private func stillOnVault(_ id: String) -> Bool {
+        store.state == .unlocked && store.syncKey.map { Self.vaultID($0) == id } == true
+    }
+
+    private static func snapshot(_ payload: VaultPayload) throws -> Data {
+        let encoder = JSONEncoder.vault
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(payload)
+    }
+
     /// Short code shown on the first device and typed on the next one: the vault ID in groups of 4.
     var syncCode: String? {
         guard let k = store.syncKey else { return nil }
@@ -103,10 +176,119 @@ final class Sync: ObservableObject {
 
     func setEnabled(_ on: Bool) {
         enabled = on
-        UserDefaults.standard.set(on, forKey: "syncEnabled")
+        UserDefaults.standard.set(on, forKey: Self.enabledKey)
         status = on ? "On" : "Off"
         state = on ? .syncing : .off
         if on { Task { await syncNow() } }
+    }
+
+    /// Change both the vault key and recovery code. Retire the old server ID only if no other
+    /// device has written since our read, then atomically switch the local Keychain vault pair.
+    func rotate(master: String) async throws -> RotationResult {
+        guard !busy else { throw RotationError.busy }
+        try store.verifyMaster(master)
+        guard let oldKey = store.syncKey else { throw VaultError.noVault }
+        let oldID = Self.vaultID(oldKey), oldToken = Self.token(oldKey)
+        let hadSynced = UserDefaults.standard.integer(forKey: Self.versionKey) > 0
+        if enabled && !Self.configured { throw RotationError.serverUnavailable }
+        busy = true
+        pushTask?.cancel()
+        defer { busy = false }
+
+        var oldExists = false
+        var oldRetired = false
+        var oldVersion = 0
+        if Self.configured {
+            var fetched: (version: Int, payload: Data)?
+            do { fetched = try await Self.getRemote(id: oldID, token: oldToken) }
+            catch SyncError.retired { oldRetired = true }
+            guard stillOnVault(oldID) else { throw RotationError.changed }
+            if let remote = fetched {
+                let p = try Self.checkedRemote(version: remote.version, sealed: remote.payload, id: oldID, key: oldKey)
+                try Self.pin(id: oldID, version: remote.version, sealed: remote.payload)
+                store.applyRemote(p)
+                oldExists = true
+                oldVersion = remote.version
+            } else if !oldRetired {
+                if hadSynced { throw SyncError.rollback }
+                if try Self.checkpoint(for: oldID) != nil { throw SyncError.rollback }
+            }
+        } else {
+            if hadSynced { throw RotationError.serverUnavailable }
+            if try Self.checkpoint(for: oldID) != nil { throw RotationError.serverUnavailable }
+        }
+
+        let newKey = SymmetricKey(size: .bits256)
+        let code = VaultCrypto.newRecoveryCode()
+        var envelope = try VaultCrypto.makeEnvelope(vaultKey: newKey, master: master, recoveryCode: code)
+        if store.hasBiometrics && VaultCrypto.biometryAvailable {
+            try VaultCrypto.addBiometrics(&envelope, vaultKey: newKey)
+        }
+        let shouldUpload = Self.configured && (enabled || oldExists || oldRetired)
+        var nextPayload = store.payload
+        nextPayload.devices = [Self.thisDevice]
+        nextPayload.syncRevision = shouldUpload ? 1 : nil
+        let snapshot = try Self.snapshot(store.payload)
+        let newID = Self.vaultID(newKey), newToken = Self.token(newKey)
+        var sealed = Data()
+        if shouldUpload {
+            sealed = try VaultCrypto.sealPayload(nextPayload, key: newKey)
+            let portable = try JSONEncoder.vault.encode(RecoveryEnvelope(envelope))
+            let result = try await put(id: newID, token: newToken, version: 0, payload: sealed, envelope: portable)
+            guard result.newVersion == 1 else { throw RotationError.uploadFailed }
+        }
+
+        guard store.state == .unlocked, let stillKey = store.syncKey,
+              Self.vaultID(stillKey) == oldID,
+              try Self.snapshot(store.payload) == snapshot else {
+            if shouldUpload { try? await Self.retire(id: newID, token: newToken, version: 1) }
+            throw RotationError.changed
+        }
+
+        let checkpoint = shouldUpload ? try Self.checkpointData(id: newID, version: 1, sealed: sealed) : nil
+        if oldExists {
+            do { try await Self.retire(id: oldID, token: oldToken, version: oldVersion) }
+            catch {
+                if shouldUpload { try? await Self.retire(id: newID, token: newToken, version: 1) }
+                throw error
+            }
+        }
+        #if DEBUG
+        if TestMode.isOn && ProcessInfo.processInfo.environment["VAULT_TEST_CRASH_AFTER_RETIRE"] == "1" {
+            fflush(stdout); exit(89)
+        }
+        #endif
+        guard stillOnVault(oldID), try Self.snapshot(store.payload) == snapshot else {
+            if shouldUpload { try? await Self.retire(id: newID, token: newToken, version: 1) }
+            throw RotationError.changed
+        }
+        do {
+            try store.installRotation(key: newKey, envelope: envelope, payload: nextPayload,
+                                      checkpoint: checkpoint)
+        } catch {
+            if shouldUpload { try? await Self.retire(id: newID, token: newToken, version: 1) }
+            throw error
+        }
+        UserDefaults.standard.set(shouldUpload ? 1 : 0, forKey: Self.versionKey)
+        version = shouldUpload ? 1 : 0
+        status = enabled && shouldUpload ? "Up to date" : "Off"
+        state = enabled && shouldUpload ? .synced : .off
+        if enabled && shouldUpload { lastSynced = Date() }
+        return RotationResult(recoveryCode: code)
+    }
+
+    private static func retire(id: String, token: String, version: Int) async throws {
+        var req = URLRequest(url: base.appendingPathComponent(id))
+        req.httpMethod = "DELETE"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["version": version])
+        let (_, response) = try await URLSession.shared.data(for: req)
+        switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 200, 410: return
+        case 409: throw RotationError.changed
+        default: throw RotationError.serverUnavailable
+        }
     }
 
     // MARK: Sync
@@ -130,27 +312,53 @@ final class Sync: ObservableObject {
         let id = Self.vaultID(k), tok = Self.token(k)
         do {
             // Pull and merge first.
-            if let remote = try await Self.getRemote(id: id, token: tok) {
+            let fetched = try await Self.getRemote(id: id, token: tok)
+            guard stillOnVault(id) else { throw RotationError.changed }
+            if let remote = fetched {
+                let p = try Self.checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
+                try Self.pin(id: id, version: remote.version, sealed: remote.payload)
                 version = remote.version
-                let p = try VaultCrypto.openPayload(remote.payload, key: k)
                 store.applyRemote(p)
-            } else { version = 0 }
+            } else {
+                if try Self.checkpoint(for: id) != nil { throw SyncError.rollback }
+                version = 0
+            }
             store.touchDevice(Self.thisDevice)
             // Push the merged result.
+            var pushed = false
             for _ in 0..<3 {
-                let sealed = try VaultCrypto.sealPayload(store.payload, key: k)
+                var outgoing = store.payload
+                outgoing.syncRevision = version + 1
+                let sealed = try VaultCrypto.sealPayload(outgoing, key: k)
                 let env = try JSONEncoder.vault.encode(RecoveryEnvelope(store.portableEnvelope()))
                 let r = try await put(id: id, token: tok, version: version, payload: sealed, envelope: env)
-                if let v = r.newVersion { version = v; break }
+                guard stillOnVault(id) else { throw RotationError.changed }
+                if let v = r.newVersion {
+                    guard v == version + 1 else { throw SyncError.rollback }
+                    try Self.pin(id: id, version: v, sealed: sealed)
+                    version = v; pushed = true; break
+                }
                 if let (v, remoteSealed) = r.conflict {
+                    let remote = try Self.checkedRemote(version: v, sealed: remoteSealed, id: id, key: k)
+                    try Self.pin(id: id, version: v, sealed: remoteSealed)
                     version = v
-                    store.applyRemote(try VaultCrypto.openPayload(remoteSealed, key: k))
+                    store.applyRemote(remote)
                 }
             }
-            UserDefaults.standard.set(version, forKey: "syncVersion")
+            guard pushed else { throw URLError(.cannotParseResponse) }
+            UserDefaults.standard.set(version, forKey: Self.versionKey)
             lastSynced = Date()
             status = "Up to date"
             state = .synced
+        } catch SyncError.rollback {
+            status = "Rollback detected"
+            state = .offline
+        } catch SyncError.retired {
+            status = "Old vault retired, rejoin from an active device"
+            state = .offline
+        } catch RotationError.changed {
+            status = "Vault changed, retrying"
+            state = .syncing
         } catch {
             status = "Offline, will retry"
             state = .offline
@@ -172,9 +380,11 @@ final class Sync: ObservableObject {
         guard vaultID(k) == id else { throw JoinError.badCode }
         guard let remote = try await getRemote(id: id, token: token(k)) else { throw JoinError.notFound }
         let env = try VaultCrypto.makeEnvelope(vaultKey: k, master: master, recoveryCode: recoveryCode)
-        try store.adopt(envelope: env, key: k, payload: VaultCrypto.openPayload(remote.payload, key: k), useBiometrics: useBiometrics)
-        UserDefaults.standard.set(true, forKey: "syncEnabled")
-        UserDefaults.standard.set(remote.version, forKey: "syncVersion")
+        let payload = try checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
+        try store.adopt(envelope: env, key: k, payload: payload, useBiometrics: useBiometrics,
+                        checkpoint: checkpointData(id: id, version: remote.version, sealed: remote.payload))
+        UserDefaults.standard.set(true, forKey: enabledKey)
+        UserDefaults.standard.set(remote.version, forKey: versionKey)
     }
 
     enum JoinError: LocalizedError {
@@ -189,13 +399,14 @@ final class Sync: ObservableObject {
 
     // MARK: HTTP
 
-    nonisolated static func getRemote(id: String, token: String) async throws -> (version: Int, payload: Data)? {
+    static func getRemote(id: String, token: String) async throws -> (version: Int, payload: Data)? {
         var req = URLRequest(url: base.appendingPathComponent(id))
         req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let (d, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 404 { return nil }
+        if code == 410 { throw SyncError.retired }
         guard code == 200, let o = try JSONSerialization.jsonObject(with: d) as? [String: Any],
               let v = o["version"] as? Int, let p = (o["payload"] as? String).flatMap({ Data(base64Encoded: $0) }) else { throw URLError(.badServerResponse) }
         return (v, p)
