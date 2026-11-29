@@ -70,33 +70,14 @@ struct VaultApp: App {
     }
 }
 
-/// UIKit bars in the Instrument look.
+/// System bars, with Vault's text colour. The tab bar and navigation bar stay native so they
+/// get the platform's materials, scroll edge effects and iPhone Duo placement.
 enum InkAppearance {
     static func apply() {
-        let mono = UIFont(name: "IBMPlexMono-Medium", size: 11) ?? .monospacedSystemFont(ofSize: 11, weight: .medium)
-        let tab = UITabBarAppearance()
-        tab.configureWithOpaqueBackground()
-        tab.backgroundColor = UIColor(Ink.bg)
-        tab.shadowColor = UIColor(Ink.line)
-        for item in [tab.stackedLayoutAppearance, tab.inlineLayoutAppearance, tab.compactInlineLayoutAppearance] {
-            item.normal.titleTextAttributes = [.font: mono, .foregroundColor: UIColor(Ink.muted), .kern: 1]
-            item.normal.iconColor = UIColor(Ink.muted)
-            item.selected.titleTextAttributes = [.font: mono, .foregroundColor: UIColor(Ink.amber), .kern: 1]
-            item.selected.iconColor = UIColor(Ink.amber)
-        }
-        UITabBar.appearance().standardAppearance = tab
-        UITabBar.appearance().scrollEdgeAppearance = tab
-
-        let nav = UINavigationBarAppearance()
-        nav.configureWithOpaqueBackground()
-        nav.backgroundColor = UIColor(Ink.bg)
-        nav.shadowColor = .clear
-        nav.titleTextAttributes = [.font: mono, .foregroundColor: UIColor(Ink.muted), .kern: 1.2]
-        nav.largeTitleTextAttributes = [.font: UIFont(name: "IBMPlexSans-SemiBold", size: 34) ?? .systemFont(ofSize: 34, weight: .semibold),
-                                        .foregroundColor: UIColor(Ink.text)]
-        UINavigationBar.appearance().standardAppearance = nav
-        UINavigationBar.appearance().scrollEdgeAppearance = nav
-        UINavigationBar.appearance().compactAppearance = nav
+        let text = UIColor(Ink.text)
+        UINavigationBar.appearance().titleTextAttributes = [.foregroundColor: text]
+        UINavigationBar.appearance().largeTitleTextAttributes = [.foregroundColor: text]
+        UITableView.appearance().backgroundColor = .clear
     }
 }
 
@@ -105,7 +86,7 @@ struct PrivacyCover: View {
     var body: some View {
         ZStack {
             Ink.bg.ignoresSafeArea()
-            Eyebrow("Vault · locked")
+            DialMark(progress: 0).frame(width: 72, height: 72)
         }
     }
 }
@@ -171,7 +152,7 @@ struct KeyboardDismissal: ViewModifier {
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Done") { hideKeyboard() }.font(.plex(16, .semibold)).foregroundStyle(Ink.amber)
+                    Button("Done") { hideKeyboard() }.fontWeight(.semibold).foregroundStyle(Ink.amber)
                 }
             }
     }

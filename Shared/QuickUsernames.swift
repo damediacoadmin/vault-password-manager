@@ -55,6 +55,7 @@ struct QuickUsernamesPanel: View {
 struct UsernameChips: View {
     @EnvironmentObject var store: VaultStore
     @Binding var username: String
+    var inset: CGFloat = 16
     var body: some View {
         let chips = store.usernameSuggestions()
         if !chips.isEmpty {
@@ -62,17 +63,74 @@ struct UsernameChips: View {
                 HStack(spacing: 8) {
                     ForEach(chips, id: \.self) { u in
                         Button { username = u } label: {
-                            Text(u).font(.mono(13)).lineLimit(1)
+                            Text(u)
+                                #if os(iOS)
+                                .font(.subheadline)
+                                #else
+                                .font(.mono(13))
+                                #endif
+                                .lineLimit(1)
                                 .padding(.horizontal, 12).frame(height: 34)
                                 .foregroundStyle(username == u ? Ink.bg : Ink.text)
+                                #if os(iOS)
+                                .background(username == u ? Ink.amber : Ink.panelHi, in: Capsule())
+                                #else
                                 .background(username == u ? Ink.amber : Ink.panel, in: RoundedRectangle(cornerRadius: 6))
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(username == u ? Ink.amber : Ink.line))
+                                #endif
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 16).padding(.bottom, 10)
+                .padding(.horizontal, inset).padding(.bottom, inset == 0 ? 2 : 10)
             }
+            #if os(iOS)
+            // Fade the trailing edge so it's clear the row scrolls.
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                                 startPoint: .leading, endPoint: .trailing))
+            #endif
         }
     }
 }
+
+#if os(iOS)
+/// iPhone Settings version of the panel above, as a native form section.
+struct QuickUsernamesSection: View {
+    @EnvironmentObject var store: VaultStore
+    @State private var newEntry = ""
+
+    var body: some View {
+        let list = store.payload.quickUsernames ?? []
+        Section {
+            ForEach(list, id: \.self) { u in
+                Text(u).font(.mono(16, relativeTo: .body)).foregroundStyle(Ink.text).lineLimit(1).truncationMode(.middle)
+                    .listRowBackground(Ink.row)
+            }
+            .onDelete { idx in store.setQuickUsernames(list.enumerated().filter { !idx.contains($0.offset) }.map(\.element)) }
+            HStack(spacing: 8) {
+                TextField("", text: $newEntry, prompt: Text("Add an email or username").foregroundStyle(Ink.muted))
+                    .foregroundStyle(Ink.text).autocorrectionDisabled()
+                    .textInputAutocapitalization(.never).keyboardType(.emailAddress)
+                    .onSubmit(add)
+                Button("Add", action: add).fontWeight(.semibold).foregroundStyle(Ink.amber)
+                    .buttonStyle(.borderless)
+                    .disabled(newEntry.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .listRowBackground(Ink.row)
+        } header: {
+            Text("My Emails and Usernames")
+        } footer: {
+            Text("These show first as one-tap choices when you create a login, and sync to your other devices. Swipe left to remove one.")
+        }
+    }
+
+    private func add() {
+        let v = newEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty else { return }
+        var list = store.payload.quickUsernames ?? []
+        if !list.contains(v) { list.append(v) }
+        store.setQuickUsernames(list)
+        newEntry = ""
+    }
+}
+#endif

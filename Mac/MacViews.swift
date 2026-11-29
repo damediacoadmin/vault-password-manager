@@ -603,6 +603,14 @@ struct MacSettings: View {
                 }
                 Eyebrow("AutoFill").padding(.top, 8)
                 Text("Open System Settings, then General, then AutoFill & Passwords, and turn on Vault.").font(.plex(13)).foregroundStyle(Ink.mid)
+                if AppLinks.privacy != nil || AppLinks.support != nil {
+                    Eyebrow("About").padding(.top, 8)
+                    HStack(spacing: 20) {
+                        if let url = AppLinks.privacy { Link("Privacy policy", destination: url) }
+                        if let url = AppLinks.support { Link("Help and support", destination: url) }
+                    }
+                    .font(.plex(13)).tint(Ink.amber)
+                }
                 if let error { Text(error).font(.plex(13)).foregroundStyle(Ink.red) }
             }
             .padding(32).frame(maxWidth: 640, alignment: .leading)

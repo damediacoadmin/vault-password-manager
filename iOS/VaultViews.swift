@@ -2,6 +2,14 @@ import SwiftUI
 
 struct MainTabs: View {
     @ObservedObject var inbox = ExchangeInbox.shared
+    @State private var tab: Int = {
+        #if DEBUG
+        return DemoSeed.tab ?? 0
+        #else
+        return 0
+        #endif
+    }()
+
     var body: some View {
         tabs
             .onAppear { inbox.fetchIfNeeded() }
@@ -15,12 +23,89 @@ struct MainTabs: View {
     }
 
     private var tabs: some View {
-        TabView {
-            VaultHome().tabItem { Label("VAULT", systemImage: "lock.shield") }
-            HealthView().tabItem { Label("HEALTH", systemImage: "waveform.path.ecg") }
-            GeneratorView().tabItem { Label("GENERATE", systemImage: "dice") }
-            SettingsView().tabItem { Label("SETTINGS", systemImage: "slider.horizontal.3") }
+        TabView(selection: $tab) {
+            VaultHome(showHealth: { tab = 1 })
+                .tabItem { Label("Vault", systemImage: "lock.fill") }.tag(0)
+            HealthView().readableColumn()
+                .tabItem { Label("Health", systemImage: "checkmark.shield.fill") }.tag(1)
+            GeneratorView().readableColumn()
+                .tabItem { Label("Generator", systemImage: "dice.fill") }.tag(2)
+            SettingsView().readableColumn()
+                .tabItem { Label("Settings", systemImage: "gearshape.fill") }.tag(3)
         }
+    }
+}
+
+// MARK: - Shared pieces
+
+extension View {
+    /// Keeps a whole screen, title included, to a comfortable reading width on the wide inner screen.
+    func readableColumn() -> some View {
+        frame(maxWidth: 760).frame(maxWidth: .infinity).background(Ink.bg.ignoresSafeArea())
+    }
+
+    /// Dark grouped list on Vault's background.
+    func inkList() -> some View {
+        modifier(InkList())
+    }
+}
+
+/// Grouped list on Vault's background, with room to scroll clear of the tab bar.
+private struct InkList: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 32, for: .scrollContent)
+            .background(Ink.bg.ignoresSafeArea())
+    }
+}
+
+/// Letter tile for a login, or the item type's symbol for cards, IDs and notes.
+/// Each site gets one of a few deep, muted tones (same site, same tone) so the list is easier to scan.
+struct Monogram: View {
+    let item: VaultItem
+    var size: CGFloat = 36
+    var attention = false
+
+    private static let tones: [Color] = [
+        Color(red: 0.22, green: 0.29, blue: 0.40), Color(red: 0.36, green: 0.25, blue: 0.17),
+        Color(red: 0.19, green: 0.33, blue: 0.28), Color(red: 0.34, green: 0.22, blue: 0.32),
+        Color(red: 0.29, green: 0.31, blue: 0.19), Color(red: 0.17, green: 0.31, blue: 0.37),
+        Color(red: 0.38, green: 0.22, blue: 0.22), Color(red: 0.26, green: 0.25, blue: 0.37)
+    ]
+    private var tint: Color {
+        guard item.kind == .login else { return Ink.panelHi }
+        let key = (item.primaryHost.map(Domain.base) ?? item.displayName).lowercased()
+        let h = key.unicodeScalars.reduce(UInt32(5381)) { ($0 &* 33) &+ $1.value }
+        return Self.tones[Int(h % UInt32(Self.tones.count))]
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).fill(tint)
+            if item.kind == .login {
+                Text(String(item.displayName.prefix(1)).uppercased())
+                    .font(.system(size: size * 0.44, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Ink.text)
+            } else {
+                Image(systemName: item.kind.symbol)
+                    .font(.system(size: size * 0.4, weight: .medium))
+                    .foregroundStyle(Ink.mid)
+            }
+        }
+        .frame(width: size, height: size)
+        .overlay(alignment: .topTrailing) {
+            if attention {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: max(12, size * 0.36), weight: .bold))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(Ink.bg, Ink.amber)
+                    .background(Circle().fill(Ink.row).padding(-1.5))
+                    .offset(x: size * 0.14, y: -size * 0.14)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -33,39 +118,28 @@ struct ItemRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack(alignment: .topTrailing) {
-                Text(String(item.displayName.prefix(1)).uppercased())
-                    .font(.mono(15, .medium)).foregroundStyle(Ink.text)
-                    .frame(width: 36, height: 36)
-                    .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
-                if attention {
-                    Circle().fill(Ink.amber).frame(width: 8, height: 8)
-                        .overlay(Circle().stroke(Ink.bg, lineWidth: 2)).offset(x: 3, y: -3)
-                }
-            }
-            .accessibilityHidden(true)
+            Monogram(item: item, attention: attention)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 0) {
-                    Text(item.displayName).font(.plex(17, .medium)).foregroundStyle(Ink.text).lineLimit(1)
-                    if let hint = item.hostHint { Text(" · \(hint)").font(.mono(12)).foregroundStyle(Ink.muted).lineLimit(1) }
-                }
-                if !secondLine.isEmpty {
-                    Text(secondLine).font(.plex(15)).foregroundStyle(Ink.mid).lineLimit(1).truncationMode(.middle)
+                Text(item.displayName).font(.body.weight(.medium)).foregroundStyle(Ink.text).lineLimit(1)
+                let line = [secondLine, item.hostHint ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !line.isEmpty {
+                    Text(line).font(.subheadline).foregroundStyle(Ink.mid).lineLimit(1).truncationMode(.tail)
                 }
             }
             Spacer(minLength: 4)
             Button { store.toggleFavorite(item.id) } label: {
                 Image(systemName: item.favorite ? "star.fill" : "star")
-                    .font(.system(size: 17)).foregroundStyle(item.favorite ? Ink.amber : Ink.muted.opacity(0.7))
+                    .font(.body)
+                    .foregroundStyle(item.favorite ? Ink.amber : Ink.muted.opacity(0.4))
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(item.favorite ? "Remove \(item.displayName) from Favorites" : "Add \(item.displayName) to Favorites")
         }
-        .frame(minHeight: 64)
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityValue(attention ? "Password needs attention" : "")
     }
 
     private var secondLine: String {
@@ -84,23 +158,41 @@ struct ItemRow: View {
     }
 }
 
+// MARK: - Vault home
+
 struct VaultHome: View {
     @EnvironmentObject var store: VaultStore
     @EnvironmentObject var sync: Sync
+    @ObservedObject private var breaches = BreachState.shared
+    var showHealth: () -> Void = {}
     @State private var query = ""
-    @State private var filter: ItemKind?
+    @State private var filter: Filter = .all
     @State private var adding: VaultItem?
-    @State private var path = NavigationPath()
+    @State private var selection: UUID?
+    @State private var path: [UUID] = []
     /// Favorites section updates a moment after the last star tap, so rows don't jump under your finger
     /// while you star several in a row.
     @State private var shownFavorites: [UUID] = []
     @State private var favTask: Task<Void, Never>?
 
+    enum Filter: String, CaseIterable, Identifiable {
+        case all = "All", logins = "Logins", cards = "Cards", ids = "IDs", notes = "Notes"
+        var id: Self { self }
+        func matches(_ k: ItemKind) -> Bool {
+            switch self {
+            case .all: return true
+            case .logins: return k == .login
+            case .cards: return k == .card || k == .bank
+            case .ids: return k == .identity
+            case .notes: return k == .note || k == .personal
+            }
+        }
+    }
+
     private var favoriteIDs: [UUID] { store.items.filter(\.favorite).map(\.id) }
 
     private var filtered: [VaultItem] {
-        var list = store.items
-        if let filter { list = list.filter { $0.kind == filter || (filter == .card && $0.kind == .bank) || (filter == .note && $0.kind == .personal) } }
+        var list = store.items.filter { filter.matches($0.kind) }
         if !query.isEmpty {
             let q = query.lowercased()
             list = list.filter { $0.displayName.lowercased().contains(q) || $0.title.lowercased().contains(q) || $0.username.lowercased().contains(q) || $0.urls.joined().lowercased().contains(q) || $0.notes.lowercased().contains(q) }
@@ -116,127 +208,201 @@ struct VaultHome: View {
     }
 
     var body: some View {
+        // Side by side only when there's real room (the iPhone Duo opened wide); otherwise one column.
+        GeometryReader { geo in
+            let wide = geo.size.width >= 760
+            Group {
+                if wide { split } else { stack }
+            }
+            .onChange(of: wide) { _, isWide in
+                if isWide { selection = path.last ?? selection; path = [] }
+                else { path = selection.map { [$0] } ?? [] }
+            }
+        }
+        .onAppear {
+            shownFavorites = favoriteIDs
+            #if DEBUG
+            if let t = DemoSeed.openTitle, selection == nil, let id = store.items.first(where: { $0.title == t })?.id {
+                selection = id; path = [id]
+            }
+            #endif
+        }
+        .onChange(of: favoriteIDs) { _, ids in
+            favTask?.cancel()
+            favTask = Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) { shownFavorites = ids }
+            }
+        }
+        .sheet(item: $adding) { item in NavigationStack { ItemEditView(item: item, isNew: true) }.modifier(PageSheet()) }
+    }
+
+    private var stack: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Eyebrow("Vault / \(store.items.count)")
-                        Spacer()
-                        if sync.enabled { SyncBadge(sync: sync) } else { LockCountdown() }
-                    }
-                    HStack(spacing: 8) {
-                        InkSearch(text: $query, prompt: "Search sites, names, notes")
-                        addButton
-                    }
-                    counts
-                    let report = HealthReport.build(store.items)
-                    if report.toFix > 0 && query.isEmpty {
-                        NavigationLink(value: Route.health) {
-                            HStack {
-                                Text("\(report.toFix) password\(report.toFix == 1 ? "" : "s") to fix: \(report.reusedCount) reused, \(report.weak.count) weak")
-                                Spacer()
-                                Text("→").font(.mono(15))
-                            }
-                            .font(.plex(14)).foregroundStyle(Ink.amber)
-                            .padding(.horizontal, 14).frame(minHeight: 44)
-                            .background(Ink.amberFill, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.amberLine))
-                        }
-                    }
-                    let favs = shownFavorites.compactMap { id in store.items.first { $0.id == id } }
-                        .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
-                    if query.isEmpty && filter == nil && !favs.isEmpty {
-                        section("Favorites", favs)
-                    }
-                    if query.isEmpty && filter == nil && !recent.isEmpty {
-                        section("Recent", recent)
-                    }
-                    let list = filtered
-                    let flagged = attentionIDs
-                    if query.isEmpty {
-                        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: []) {
-                            ForEach(groups(list), id: \.0) { letter, items in
-                                Eyebrow(letter).padding(.top, 18).padding(.bottom, 6)
-                                Hairline()
-                                ForEach(items) { row($0, flagged.contains($0.id)) }
-                            }
-                        }
-                    } else {
-                        section("Results", list)
-                    }
-                    if store.items.isEmpty {
-                        Text("Nothing here yet. Tap + to add a login, or move everything from Dashlane in Settings.")
-                            .font(.plex(15)).foregroundStyle(Ink.mid).padding(.top, 8)
-                    }
-                }
-                .padding(.horizontal, 16).padding(.bottom, 96)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onAppear { shownFavorites = favoriteIDs }
-            .onChange(of: favoriteIDs) { _, ids in
-                favTask?.cancel()
-                favTask = Task {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.easeOut(duration: 0.25)) { shownFavorites = ids }
-                }
-            }
-            .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: UUID.self) { ItemDetailView(id: $0) }
-            .navigationDestination(for: Route.self) { _ in HealthView(embedded: true) }
-            .sheet(item: $adding) { item in NavigationStack { ItemEditView(item: item, isNew: true) } }
+            decorated(list(selectable: false))
+                .navigationDestination(for: UUID.self) { ItemDetailView(id: $0) }
         }
     }
 
-    enum Route: Hashable { case health }
-
-    private var counts: some View {
-        let c: [(ItemKind?, String, Int)] = [
-            (.login, "Logins", store.items.filter { $0.kind == .login }.count),
-            (.card, "Cards", store.items.filter { $0.kind == .card || $0.kind == .bank }.count),
-            (.identity, "IDs", store.items.filter { $0.kind == .identity }.count),
-            (.note, "Notes", store.items.filter { $0.kind == .note || $0.kind == .personal }.count)
-        ]
-        return HStack(spacing: 0) {
-            ForEach(Array(c.enumerated()), id: \.offset) { i, e in
-                let on = filter == e.0
-                Button { filter = on ? nil : e.0 } label: {
-                    VStack(spacing: 2) {
-                        Text("\(e.2)").font(.mono(17, .medium)).foregroundStyle(Ink.text)
-                        Text(e.1).font(.plex(12, .medium)).foregroundStyle(on ? Ink.text : Ink.mid)
+    /// Two panes on the wide inner screen: the list on the left, the selected item on the right.
+    private var split: some View {
+        HStack(spacing: 0) {
+            NavigationStack { decorated(list(selectable: true), keepTopBar: true) }
+                .frame(width: 370)
+            Rectangle().fill(Ink.line).frame(width: 0.5).ignoresSafeArea()
+            NavigationStack {
+                if let selection {
+                    ItemDetailView(id: selection, onGone: { self.selection = nil }, keepTopBar: true).id(selection)
+                } else {
+                    ContentUnavailableView {
+                        DialMark(progress: 0).frame(width: 56, height: 56)
+                    } description: {
+                        Text("Choose a login, card or note.")
                     }
-                    .frame(maxWidth: .infinity).frame(height: 56)
-                    .background(on ? Ink.panelHi : .clear)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Ink.bg.ignoresSafeArea())
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
-                if i < c.count - 1 { Rectangle().fill(Ink.line).frame(width: 1) }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
     }
 
-    private func section(_ title: String, _ items: [VaultItem]) -> some View {
+    private func decorated(_ content: some View, keepTopBar: Bool = false) -> some View {
+        content
+            .navigationTitle("Vault")
+            .navigationBarTitleDisplayMode(.large)
+            .modifier(Subtitle(text: subtitle))
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Sites, names, notes")
+            .toolbar {
+                // In the two-pane layout the side bar belongs to the item pane, so the list keeps
+                // Lock and Add along its own top edge.
+                if #available(iOS 27.1, *), keepTopBar {
+                    ToolbarItem(placement: .topBarLeading) { lockButton }.axisBehavior(.horizontalOnly)
+                    ToolbarItem(placement: .primaryAction) { addMenu }.axisBehavior(.horizontalOnly)
+                } else {
+                    ToolbarItem(placement: .topBarLeading) { lockButton }
+                    ToolbarItem(placement: .primaryAction) { addMenu }
+                }
+            }
+    }
+
+    private var lockButton: some View {
+        Button { store.lock() } label: { Label("Lock", systemImage: "lock") }
+    }
+
+    private var subtitle: String {
+        let n = store.items.count
+        let count = "\(n) item\(n == 1 ? "" : "s")"
+        return sync.enabled ? "\(count) · \(sync.summary)" : count
+    }
+
+    private func list(selectable: Bool) -> some View {
+        let items = filtered
         let flagged = attentionIDs
-        return VStack(alignment: .leading, spacing: 0) {
-            Eyebrow(title).padding(.top, 12).padding(.bottom, 8)
-            Hairline()
-            ForEach(items) { row($0, flagged.contains($0.id)) }
+        let report = HealthReport.build(store.items, breachedIDs: breaches.breached)
+        let browsing = query.isEmpty && filter == .all
+        let favs = shownFavorites.compactMap { id in store.items.first { $0.id == id } }
+            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+
+        return List {
+            Section {
+                Picker("Show", selection: $filter) {
+                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+            }
+            if browsing && report.toFix > 0 {
+                Section {
+                    Button(action: showHealth) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .font(.title3).foregroundStyle(Ink.amber).frame(width: 36)
+                            VStack(alignment: .leading, spacing: 2) {
+                                ViewThatFits(in: .horizontal) {
+                                    Text("\(report.toFix) password\(report.toFix == 1 ? "" : "s") to fix")
+                                    Text("\(report.toFix) to fix")
+                                }
+                                .lineLimit(1)
+                                .font(.body.weight(.medium)).foregroundStyle(Ink.text)
+                                Text([report.breached.isEmpty ? nil : "\(report.breached.count) breached",
+                                      report.reusedCount == 0 ? nil : "\(report.reusedCount) reused",
+                                      report.weak.isEmpty ? nil : "\(report.weak.count) weak"]
+                                        .compactMap { $0 }.joined(separator: ", "))
+                                    .font(.subheadline).foregroundStyle(Ink.mid)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Ink.row)
+                }
+            }
+            if browsing && !favs.isEmpty { itemSection("Favorites", favs, flagged, selectable) }
+            if browsing && !recent.isEmpty { itemSection("Recent", recent, flagged, selectable) }
+            if query.isEmpty {
+                ForEach(groups(items), id: \.0) { letter, group in
+                    itemSection(letter, group, flagged, selectable).modifier(SectionIndex(letter: letter))
+                }
+            } else if !items.isEmpty {
+                itemSection("Results", items, flagged, selectable)
+            }
+        }
+        .inkList()
+        .listSectionSpacing(.compact)
+        .modifier(SectionIndexVisible(on: !selectable && items.count >= 40))
+        .overlay {
+            if store.items.isEmpty {
+                ContentUnavailableView {
+                    Label("Nothing here yet", systemImage: "key")
+                } description: {
+                    Text("Tap + to add a login, or move everything from Dashlane in Settings.")
+                }
+            } else if !query.isEmpty && items.isEmpty {
+                ContentUnavailableView.search(text: query)
+            } else if query.isEmpty && items.isEmpty {
+                ContentUnavailableView("No \(filter.rawValue.lowercased()) yet", systemImage: "tray")
+            }
         }
     }
 
-    private func row(_ item: VaultItem, _ flagged: Bool) -> some View {
-        VStack(spacing: 0) {
-            NavigationLink(value: item.id) { ItemRow(item: item, needsAttention: flagged) }.buttonStyle(.plain)
-                .contextMenu {
-                    Button { store.toggleFavorite(item.id) } label: {
-                        Label(item.favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: item.favorite ? "star.slash" : "star")
+    private func itemSection(_ title: String, _ items: [VaultItem], _ flagged: Set<UUID>, _ selectable: Bool) -> some View {
+        Section {
+            ForEach(items) { item in
+                Group {
+                    if selectable {
+                        Button { selection = item.id } label: { ItemRow(item: item, needsAttention: flagged.contains(item.id)) }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selection == item.id ? .isSelected : [])
+                    } else {
+                        Button { path.append(item.id) } label: { ItemRow(item: item, needsAttention: flagged.contains(item.id)) }
+                            .buttonStyle(.plain)
                     }
                 }
-            Rectangle().fill(Ink.panelHi).frame(height: 1)
+                    .listRowBackground(selectable && selection == item.id ? Ink.panelHi : Ink.row)
+                    .swipeActions(edge: .leading) {
+                        Button { store.toggleFavorite(item.id) } label: {
+                            Label(item.favorite ? "Unfavorite" : "Favorite", systemImage: item.favorite ? "star.slash" : "star.fill")
+                        }
+                        .tint(Ink.amber)
+                    }
+                    .contextMenu {
+                        if !item.username.isEmpty {
+                            Button { Clipboard.copy(item.username) } label: { Label("Copy Username", systemImage: "person") }
+                        }
+                        if !item.password.isEmpty {
+                            Button { Clipboard.copy(item.password); store.markUsed(item.id) } label: { Label("Copy Password", systemImage: "key") }
+                        }
+                        Button { store.toggleFavorite(item.id) } label: {
+                            Label(item.favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: item.favorite ? "star.slash" : "star")
+                        }
+                    }
+            }
+        } header: {
+            Text(title)
         }
     }
 
@@ -259,185 +425,257 @@ struct VaultHome: View {
         return order.map { ($0, map[$0]!) }
     }
 
-    private var addButton: some View {
+    private var addMenu: some View {
         Menu {
             ForEach(ItemKind.allCases) { k in
                 Button { adding = VaultItem(kind: k) } label: { Label(k.singular, systemImage: k.symbol) }
             }
-            Button { adding = VaultItem(kind: .login, title: "", otp: "scan") } label: { Label("Scan a 2FA QR code", systemImage: "qrcode.viewfinder") }
+            Divider()
+            Button { adding = VaultItem(kind: .login, title: "", otp: "scan") } label: { Label("Scan a 2FA QR Code", systemImage: "qrcode.viewfinder") }
         } label: {
-            Image(systemName: "plus").font(.system(size: 20, weight: .medium)).foregroundStyle(Ink.bg)
-                .frame(width: 48, height: 48).background(Ink.amber, in: RoundedRectangle(cornerRadius: 6))
+            Label("Add Item", systemImage: "plus")
         }
-        .accessibilityLabel("Add item")
     }
 }
 
-/// "LOCKS IN 0:52" while the app is open, counting the auto-lock window.
-struct LockCountdown: View {
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle().fill(Ink.amber).frame(width: 6, height: 6)
-            Eyebrow("Unlocked")
-        }
+/// Navigation subtitle where the system supports it.
+private struct Subtitle: ViewModifier {
+    let text: String
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) { content.navigationSubtitle(text) } else { content }
     }
 }
+
+/// A–Z index down the side of the list where the system supports it.
+private struct SectionIndex: ViewModifier {
+    let letter: String
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) { content.sectionIndexLabel(letter) } else { content }
+    }
+}
+
+private struct SectionIndexVisible: ViewModifier {
+    var on = true
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) { content.listSectionIndexVisibility(on ? .visible : .hidden) } else { content }
+    }
+}
+
+// MARK: - Item detail
 
 struct ItemDetailView: View {
     @EnvironmentObject var store: VaultStore
     @Environment(\.dismiss) private var dismiss
     let id: UUID
+    /// Called when the item is deleted, for the two-pane layout. Otherwise the view pops itself.
+    var onGone: (() -> Void)? = nil
+    /// Two-pane layout: keep Favourite and Edit along the pane's top edge, since the side bar holds the tabs.
+    var keepTopBar = false
     @State private var reveal = false
     @State private var editing = false
     @State private var showHistory = false
+    @State private var copied: String?
 
     private var item: VaultItem? { store.items.first { $0.id == id } }
 
     var body: some View {
         Group {
-            if let item { content(item) } else { Color.clear }
+            if let item { content(item) } else { Ink.bg.ignoresSafeArea() }
         }
         // Once the login is deleted, go straight back to the list.
-        .onChange(of: item == nil) { _, gone in if gone { dismiss() } }
-        .onAppear { if item == nil { dismiss() } }
-        .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
+        .onChange(of: item == nil) { _, gone in if gone { if let onGone { onGone() } else { dismiss() } } }
+        .onAppear { if item == nil { if let onGone { onGone() } else { dismiss() } } }
+        .dismissesKeyboard()
+        .navigationTitle(item?.displayName ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(HideBarTitle())
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if let item {
-                    Button { store.toggleFavorite(item.id) } label: {
-                        Image(systemName: item.favorite ? "star.fill" : "star").foregroundStyle(Ink.amber)
-                    }
-                    .accessibilityLabel(item.favorite ? "Remove from Favorites" : "Add to Favorites")
+            if let item {
+                if #available(iOS 27.1, *), keepTopBar {
+                    ToolbarItem(placement: .topBarTrailing) { favoriteButton(item) }.axisBehavior(.horizontalOnly)
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                    ToolbarItem(placement: .topBarTrailing) { editButton }.axisBehavior(.horizontalOnly)
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) { favoriteButton(item) }
+                    if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+                    ToolbarItem(placement: .topBarTrailing) { editButton }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) { CapsButton("Edit") { editing = true } }
         }
         .onDisappear { reveal = false }
+        .sensoryFeedback(.success, trigger: copied)
+        #if DEBUG
+        .task { if DemoSeed.edit { editing = true } }
+        #endif
     }
+
+    private func favoriteButton(_ item: VaultItem) -> some View {
+        Button { store.toggleFavorite(item.id) } label: {
+            Label(item.favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: item.favorite ? "star.fill" : "star")
+        }
+        .tint(Ink.amber)
+    }
+
+    private var editButton: some View { Button("Edit", systemImage: "pencil") { editing = true } }
 
     @ViewBuilder
     private func content(_ item: VaultItem) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.displayName).font(.plex(34, .semibold, relativeTo: .largeTitle)).foregroundStyle(Ink.text)
-                    if item.kind == .login && !item.username.isEmpty { Text(item.username).font(.plex(17)).foregroundStyle(Ink.mid) }
-                    if let h = item.primaryHost { Text(h).font(.mono(14)).foregroundStyle(Ink.muted) }
-                    else if !item.collection.isEmpty { Text(item.collection).font(.mono(14)).foregroundStyle(Ink.muted) }
-                }
-                .padding(.bottom, 8)
-                if let totp = TOTP(item.otp) { CodePanel(totp: totp) }
-                fieldsPanel(item)
-                if item.kind == .login && !item.password.isEmpty { statsPanel(item) }
-                if !item.notes.isEmpty {
-                    Panel {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Eyebrow("Notes")
-                            Text(item.notes).font(.plex(15)).foregroundStyle(Ink.text).textSelection(.enabled)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    Monogram(item: item, size: 56)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.displayName).font(.title2.weight(.bold)).foregroundStyle(Ink.text)
+                            .lineLimit(2).accessibilityAddTraits(.isHeader)
+                        Text(item.collection.isEmpty ? item.kind.singular : "\(item.kind.singular) · \(item.collection)")
+                            .font(.subheadline).foregroundStyle(Ink.mid)
                     }
                 }
-                if item.kind.aiEligible {
-                    Panel {
-                        InkToggle(isOn: Binding(get: { item.aiAllowed }, set: { v in var it = item; it.aiAllowed = v; store.upsert(it) }),
-                                  label: "Claude may request this login", detail: "Touch ID on your Mac, every time")
-                            .padding(.horizontal, 16).padding(.vertical, 12)
-                    }
-                }
-                if !item.history.isEmpty {
-                    Button { showHistory = true } label: {
-                        HStack { Text("Password history").font(.plex(16)); Spacer(); Text("\(item.history.count)").font(.mono(15)).foregroundStyle(Ink.muted) }
-                            .foregroundStyle(Ink.text).padding(.horizontal, 16).frame(minHeight: 52)
-                    }
-                    .buttonStyle(.plain)
-                    .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0))
+            }
+            if let totp = TOTP(item.otp) {
+                Section { CodeRow(totp: totp) { copied = "code" + UUID().uuidString }.listRowBackground(Ink.row) }
+            }
+            fieldsSection(item)
+            if item.kind == .login && !item.password.isEmpty { securitySection(item) }
+            if !item.notes.isEmpty {
+                Section("Notes") {
+                    Text(item.notes).font(.body).foregroundStyle(Ink.text).textSelection(.enabled)
+                        .listRowBackground(Ink.row)
                 }
             }
-            .padding(16)
+            if item.kind.aiEligible {
+                Section {
+                    InkToggle(isOn: Binding(get: { item.aiAllowed }, set: { v in var it = item; it.aiAllowed = v; store.upsert(it) }),
+                              label: "Claude may request this login")
+                        .listRowBackground(Ink.row)
+                } footer: {
+                    Text("Every request asks for Touch ID on your Mac.")
+                }
+            }
+            if !item.history.isEmpty {
+                Section {
+                    Button { showHistory = true } label: {
+                        HStack {
+                            Text("Password History").foregroundStyle(Ink.text)
+                            Spacer()
+                            Text("\(item.history.count)").foregroundStyle(Ink.muted)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Ink.row)
+                }
+            }
         }
-        .sheet(isPresented: $editing) { NavigationStack { ItemEditView(item: item, isNew: false) } }
+        .inkList()
+        .sheet(isPresented: $editing) { NavigationStack { ItemEditView(item: item, isNew: false) }.modifier(PageSheet()) }
         .sheet(isPresented: $showHistory) { NavigationStack { HistoryView(item: item) } }
     }
 
-    private func fieldsPanel(_ item: VaultItem) -> some View {
+    private func fieldsSection(_ item: VaultItem) -> some View {
         var rows: [(String, String, Bool)] = []
         if !item.username.isEmpty { rows.append(("Username", item.username, false)) }
         if !item.password.isEmpty { rows.append(("Password", item.password, true)) }
         for u in item.urls { rows.append(("Website", u, false)) }
         for f in item.formattedFields { rows.append((f.label, f.value, f.secret)) }
-        return Panel {
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
-                    HStack(spacing: 0) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Eyebrow(r.0)
-                            Text(r.2 && !reveal ? String(repeating: "•", count: 14) : r.1)
-                                .font(.mono(16)).tracking(r.2 && !reveal ? 2 : 0).foregroundStyle(Ink.text).textSelection(.enabled)
-                        }
-                        Spacer()
-                        if r.2 { CapsButton(reveal ? "Hide" : "Show", color: Ink.mid) { reveal.toggle() } }
-                        CapsButton("Copy") {
-                            Clipboard.copy(r.1)
-                            if r.0 == "Password" { store.markUsed(item.id) }
-                        }
-                        .accessibilityLabel("Copy \(r.0.lowercased())")
+        return Section {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                HStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(r.0).font(.footnote).foregroundStyle(Ink.muted)
+                        Text(r.2 && !reveal ? String(repeating: "•", count: 12) : r.1)
+                            .font(r.2 ? .mono(17, relativeTo: .body) : .body)
+                            .foregroundStyle(Ink.text)
+                            .textSelection(.enabled)
+                            .accessibilityLabel(r.2 && !reveal ? "Hidden" : r.1)
                     }
-                    .padding(.leading, 16).padding(.trailing, 6).padding(.vertical, 10)
-                    if i < rows.count - 1 { Hairline() }
+                    Spacer(minLength: 8)
+                    if r.2 {
+                        Button { reveal.toggle() } label: {
+                            Image(systemName: reveal ? "eye.slash" : "eye").frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless).foregroundStyle(Ink.mid)
+                        .accessibilityLabel(reveal ? "Hide \(r.0.lowercased())" : "Show \(r.0.lowercased())")
+                    }
+                    Button {
+                        Clipboard.copy(r.1)
+                        if r.0 == "Password" { store.markUsed(item.id) }
+                        copied = r.0 + UUID().uuidString
+                    } label: {
+                        Image(systemName: "doc.on.doc").frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.borderless).foregroundStyle(Ink.mid)
+                    .accessibilityLabel("Copy \(r.0.lowercased())")
                 }
+                .listRowBackground(Ink.row)
             }
         }
     }
 
-    private func statsPanel(_ item: VaultItem) -> some View {
+    private func securitySection(_ item: VaultItem) -> some View {
         let s = PasswordGenerator.strength(item.password)
         let bits = Int(PasswordGenerator.entropy(item.password))
         let uses = store.items.filter { $0.kind == .login && $0.password == item.password }.count
-        let cells: [(String, String, Bool)] = [
-            (s.rawValue.uppercased(), "\(bits) BITS", s == .weak),
-            (uses > 1 ? "REUSED" : "UNIQUE", "\(uses) SITE\(uses == 1 ? "" : "S")", uses > 1),
-            (item.passwordChanged < Date().addingTimeInterval(-2 * 365 * 86_400) ? "OLD" : "FRESH",
-             item.passwordChanged.formatted(.dateTime.month(.abbreviated).year()).uppercased(), false)
-        ]
-        return HStack(spacing: 0) {
-            ForEach(Array(cells.enumerated()), id: \.offset) { i, c in
-                VStack(spacing: 2) {
-                    Text(c.0).font(.mono(13, .medium)).foregroundStyle(c.2 ? Ink.amber : Ink.text)
-                    Text(c.1).font(.mono(11, .medium)).tracking(1).foregroundStyle(Ink.muted)
-                }
-                .frame(maxWidth: .infinity).padding(.vertical, 12)
-                if i < cells.count - 1 { Rectangle().fill(Ink.line).frame(width: 1) }
-            }
+        let old = item.passwordChanged < Date().addingTimeInterval(-2 * 365 * 86_400)
+        return Section("Password Security") {
+            fact(s == .weak ? "exclamationmark.triangle.fill" : "lock.fill", s == .weak,
+                 s.rawValue.capitalized, "\(bits) bits")
+            fact(uses > 1 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill", uses > 1,
+                 uses > 1 ? "Reused" : "Unique", uses > 1 ? "on \(uses) sites" : "only here")
+            fact(old ? "clock.badge.exclamationmark" : "clock", old,
+                 old ? "Older than 2 years" : "Changed", item.passwordChanged.formatted(.dateTime.month(.abbreviated).year()))
         }
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+    }
+
+    private func fact(_ symbol: String, _ warn: Bool, _ title: String, _ value: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).foregroundStyle(warn ? Ink.amber : Ink.muted).frame(width: 22)
+            Text(title).foregroundStyle(warn ? Ink.amber : Ink.text)
+            Spacer()
+            Text(value).foregroundStyle(Ink.muted)
+        }
+        .listRowBackground(Ink.row)
         .accessibilityElement(children: .combine)
     }
 }
 
-struct CodePanel: View {
+/// The one-time code: the countdown is the dial from the app icon, emptying clockwise.
+struct CodeRow: View {
     let totp: TOTP
+    var onCopy: () -> Void = {}
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let code = totp.code(at: ctx.date)
             let left = totp.secondsLeft(at: ctx.date)
-            Panel {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack { Eyebrow("One-time code"); Spacer(); Eyebrow("\(left) s") }
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(TOTP.pretty(code)).font(.mono(44, .medium)).tracking(4).foregroundStyle(Ink.amber)
-                            .minimumScaleFactor(0.6).lineLimit(1)
-                        Spacer()
-                        CapsButton("Copy") { Clipboard.copy(code) }.accessibilityLabel("Copy code")
+            Button { Clipboard.copy(code); onCopy() } label: {
+                HStack(spacing: 14) {
+                    ZStack {
+                        DialMark(ticks: totp.period, progress: Double(left) / Double(totp.period),
+                                 lit: left <= 5 ? Ink.red : Ink.amber, unlit: Ink.line, index: nil, showsCenter: false)
+                        Text("\(left)").font(.caption.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(left <= 5 ? Ink.red : Ink.mid)
+                            .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
                     }
-                    CodeTicks(left: left, period: totp.period)
+                    .frame(width: 46, height: 46)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("One-time code").font(.footnote).foregroundStyle(Ink.muted)
+                        Text(TOTP.pretty(code)).font(.mono(32, .medium, relativeTo: .title)).tracking(2)
+                            .foregroundStyle(Ink.amber).minimumScaleFactor(0.6).lineLimit(1)
+                            .contentTransition(reduceMotion ? .identity : .numericText())
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "doc.on.doc").foregroundStyle(Ink.amber).frame(width: 44, height: 44)
                 }
-                .padding(16)
+                .contentShape(Rectangle())
             }
-            .accessibilityElement(children: .contain)
+            .buttonStyle(.plain)
             .accessibilityLabel("One-time code \(code), \(left) seconds left")
+            .accessibilityHint("Copies the code")
         }
     }
 }
@@ -447,28 +685,48 @@ struct HistoryView: View {
     @Environment(\.dismiss) var dismiss
     @State private var reveal: Set<Int> = []
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
+        List {
+            Section {
                 ForEach(Array(item.history.enumerated()), id: \.offset) { i, h in
                     HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(reveal.contains(i) ? h.password : "••••••••••").font(.mono(16)).foregroundStyle(Ink.text)
-                            Eyebrow("Used until \(h.changed.formatted(date: .abbreviated, time: .omitted))")
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(reveal.contains(i) ? h.password : String(repeating: "•", count: 12))
+                                .font(.mono(17, relativeTo: .body)).foregroundStyle(Ink.text).textSelection(.enabled)
+                            Text("Used until \(h.changed.formatted(date: .abbreviated, time: .omitted))")
+                                .font(.footnote).foregroundStyle(Ink.muted)
                         }
                         Spacer()
-                        CapsButton(reveal.contains(i) ? "Hide" : "Show", color: Ink.mid) { if reveal.contains(i) { reveal.remove(i) } else { reveal.insert(i) } }
+                        Button { if reveal.contains(i) { reveal.remove(i) } else { reveal.insert(i) } } label: {
+                            Image(systemName: reveal.contains(i) ? "eye.slash" : "eye").frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless).foregroundStyle(Ink.mid)
+                        .accessibilityLabel(reveal.contains(i) ? "Hide password" : "Show password")
                     }
-                    .padding(.vertical, 12)
-                    Hairline()
+                    .listRowBackground(Ink.row)
                 }
+            } footer: {
+                Text("Earlier passwords for \(item.displayName), newest first.")
             }
-            .padding(16)
         }
-        .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
-        .navigationTitle("PASSWORD HISTORY")
+        .inkList()
+        .navigationTitle("Password History")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { CapsButton("Done") { dismiss() } }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.fontWeight(.semibold) } }
+    }
+}
+
+// MARK: - Edit
+
+/// Form row with a small label over the field.
+struct LabeledField<Field: View>: View {
+    let label: String
+    @ViewBuilder var field: Field
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.footnote).foregroundStyle(Ink.muted)
+            field.foregroundStyle(Ink.text)
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -498,79 +756,118 @@ struct ItemEditView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Panel {
-                    VStack(spacing: 0) {
-                        InkField(label: "Title", text: $item.title)
-                        if item.kind == .login {
-                            Hairline()
-                            InkField(label: "Username or email", text: $item.username, mono: true)
-                            UsernameChips(username: $item.username)
-                            Hairline()
-                            HStack(alignment: .bottom) {
-                                InkField(label: "Password", text: $newPassword, mono: true)
-                                CapsButton("New") { newPassword = PasswordGenerator.make(genOptions); showGen = true }.padding(.trailing, 6)
-                            }
-                            if showGen {
-                                GeneratorControls(options: $genOptions).padding(.horizontal, 16).padding(.bottom, 8)
-                                    .onChange(of: genOptions) { _, o in newPassword = PasswordGenerator.make(o) }
-                            }
-                            Hairline()
-                            InkField(label: "Website", text: $url, mono: true)
-                            Hairline()
-                            HStack(alignment: .bottom) {
-                                InkField(label: "2FA setup key", text: $item.otp, mono: true)
-                                CapsButton("Scan") { scanning = true }.padding(.trailing, 6)
-                            }
-                        }
-                    }
+        Form {
+            Section {
+                LabeledField(label: "Title") {
+                    TextField("", text: $item.title, prompt: Text(item.kind == .login ? "Site or app name" : item.kind.singular).foregroundStyle(Ink.muted))
                 }
-                if item.kind == .card || item.kind == .identity {
-                    Button { if item.kind == .card { scanningCard = true } else { scanningLicense = true } } label: {
-                        HStack {
-                            Image(systemName: item.kind == .card ? "creditcard.viewfinder" : "barcode.viewfinder").font(.system(size: 18))
-                            Text(item.kind == .card ? "Scan card with camera" : "Scan driver's license")
-                            Spacer()
+                .listRowBackground(Ink.row)
+                if item.kind == .login {
+                    VStack(alignment: .leading, spacing: 8) {
+                        LabeledField(label: "Username or email") {
+                            TextField("", text: $item.username)
+                                .textContentType(.username).keyboardType(.emailAddress)
                         }
-                        .padding(.horizontal, 16)
+                        UsernameChips(username: $item.username, inset: 0)
                     }
-                    .buttonStyle(InkButtonStyle(kind: .accentOutline, height: 52))
-                }
-                if item.kind != .login && item.kind != .note {
-                    Panel {
-                        VStack(spacing: 0) {
-                            ForEach($item.fields) { $f in
-                                InkField(label: f.label.isEmpty ? "Field" : f.label, text: $f.value, mono: f.secret)
-                                    .onChange(of: f.value) { _, v in
-                                        let n = FieldFormat.apply(v, label: f.label, kind: item.kind,
-                                                                  idType: item.fields.first(where: { $0.label == "Type" })?.value ?? "")
-                                        if n != v { f.value = n }
-                                    }
-                                Hairline()
-                            }
-                            Button("Add field") { item.fields.append(.init(label: "Other", value: "")) }
-                                .font(.plex(15)).foregroundStyle(Ink.amber).frame(maxWidth: .infinity, minHeight: 48)
+                    .listRowBackground(Ink.row)
+                    HStack(alignment: .bottom) {
+                        LabeledField(label: "Password") {
+                            TextField("", text: $newPassword, axis: .vertical).font(.mono(17, relativeTo: .body))
                         }
+                        Button { newPassword = PasswordGenerator.make(genOptions); withAnimation { showGen = true } } label: {
+                            Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless).foregroundStyle(Ink.amber)
+                        .accessibilityLabel("Generate a new password")
                     }
-                    .onAppear { if item.fields.isEmpty { item.fields = defaultFields(item.kind) } }
-                }
-                Panel { InkField(label: "Notes", text: $item.notes) }
-                Panel { InkField(label: "Collection", text: $item.collection) }
-                if !isNew {
-                    Button("Delete \(item.kind.singular.lowercased())") { confirmDelete = true }
-                        .buttonStyle(InkButtonStyle(kind: .destructive)).padding(.top, 12)
+                    .listRowBackground(Ink.row)
+                    if showGen {
+                        GeneratorControls(options: $genOptions)
+                            .onChange(of: genOptions) { _, o in newPassword = PasswordGenerator.make(o) }
+                            .listRowBackground(Ink.row)
+                    }
+                    LabeledField(label: "Website") {
+                        TextField("", text: $url, prompt: Text("example.com").foregroundStyle(Ink.muted))
+                            .keyboardType(.URL)
+                    }
+                    .listRowBackground(Ink.row)
                 }
             }
-            .padding(16)
+            if item.kind == .login {
+                Section {
+                    HStack(alignment: .bottom) {
+                        LabeledField(label: "2FA setup key") {
+                            TextField("", text: $item.otp, prompt: Text("Optional").foregroundStyle(Ink.muted)).font(.mono(17, relativeTo: .body))
+                        }
+                        Button { scanning = true } label: {
+                            Image(systemName: "qrcode.viewfinder").frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless).foregroundStyle(Ink.amber)
+                        .accessibilityLabel("Scan 2FA QR code")
+                    }
+                    .listRowBackground(Ink.row)
+                } footer: {
+                    Text("Scan the QR code a site shows when you turn on two-factor sign-in, and Vault makes the codes.")
+                }
+            }
+            if item.kind == .card || item.kind == .identity {
+                Section {
+                    Button { if item.kind == .card { scanningCard = true } else { scanningLicense = true } } label: {
+                        Label(item.kind == .card ? "Scan Card with Camera" : "Scan Driver's License",
+                              systemImage: item.kind == .card ? "creditcard.viewfinder" : "barcode.viewfinder")
+                    }
+                    .foregroundStyle(Ink.amber)
+                    .listRowBackground(Ink.row)
+                }
+            }
+            if item.kind != .login && item.kind != .note {
+                Section {
+                    ForEach($item.fields) { $f in
+                        LabeledField(label: f.label.isEmpty ? "Field" : f.label) {
+                            TextField("", text: $f.value).font(f.secret ? .mono(17, relativeTo: .body) : .body)
+                        }
+                        .onChange(of: f.value) { _, v in
+                            let n = FieldFormat.apply(v, label: f.label, kind: item.kind,
+                                                      idType: item.fields.first(where: { $0.label == "Type" })?.value ?? "")
+                            if n != v { f.value = n }
+                        }
+                        .listRowBackground(Ink.row)
+                    }
+                    Button { item.fields.append(.init(label: "Other", value: "")) } label: {
+                        Label("Add Field", systemImage: "plus.circle.fill")
+                    }
+                    .foregroundStyle(Ink.amber)
+                    .listRowBackground(Ink.row)
+                }
+                .onAppear { if item.fields.isEmpty { item.fields = defaultFields(item.kind) } }
+            }
+            Section {
+                LabeledField(label: "Notes") {
+                    TextField("", text: $item.notes, axis: .vertical).lineLimit(3...12)
+                }
+                .listRowBackground(Ink.row)
+                LabeledField(label: "Collection") {
+                    TextField("", text: $item.collection, prompt: Text("Optional, like Work").foregroundStyle(Ink.muted))
+                }
+                .listRowBackground(Ink.row)
+            }
+            if !isNew {
+                Section {
+                    Button("Delete \(item.kind.singular)", role: .destructive) { confirmDelete = true }
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Ink.row)
+                }
+            }
         }
-        .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
-        .navigationTitle(isNew ? "NEW \(item.kind.singular.uppercased())" : "EDIT")
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .inkList()
+        .dismissesKeyboard()
+        .navigationTitle(isNew ? "New \(item.kind.singular)" : "Edit \(item.kind.singular)")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { CapsButton("Cancel", color: Ink.mid) { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) { CapsButton("Save", action: save) }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) { SaveButton(action: save) }
         }
         .confirmationDialog("Delete this item? This cannot be undone.", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { store.delete(item.id); dismiss() }
@@ -644,5 +941,33 @@ struct ItemEditView: View {
         it.fields = it.formattedFields.filter { !$0.value.isEmpty }
         store.upsert(it)
         dismiss()
+    }
+}
+
+/// Save in a sheet's toolbar: the prominent amber style where the system has it.
+struct SaveButton: View {
+    var title = "Save"
+    let action: () -> Void
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Button(action: action) { Text(title).fontWeight(.semibold).foregroundStyle(Ink.bg) }
+                .buttonStyle(.glassProminent).tint(Ink.amber)
+        } else {
+            Button(title, action: action).fontWeight(.semibold)
+        }
+    }
+}
+
+/// The detail screen shows its own title in the header row, so the bar title is left out.
+private struct HideBarTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) { content.toolbar(removing: .title) } else { content }
+    }
+}
+
+/// Editing sheets use the full page on the large inner screen instead of a small floating card.
+struct PageSheet: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) { content.presentationSizing(.page) } else { content }
     }
 }

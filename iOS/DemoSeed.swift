@@ -2,9 +2,24 @@
 import Foundation
 
 /// Debug builds only: `-demo` fills a throwaway vault with made-up items for screenshots.
+/// Extra screenshot switches (Debug only, never in Release):
+///   -tab N          open tab N (0 Vault, 1 Health, 2 Generate, 3 Settings)
+///   -open Title     push the item with this title
+///   -edit           also open its editor
+///   -locked         lock the demo vault after seeding
+///   -fresh          erase and show first-run setup
 enum DemoSeed {
+    static var args: [String] { ProcessInfo.processInfo.arguments }
+    static func value(_ flag: String) -> String? {
+        guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+    static var tab: Int? { value("-tab").flatMap(Int.init) }
+    static var openTitle: String? { value("-open") }
+    static var edit: Bool { args.contains("-edit") }
+
     @MainActor static func runIfRequested(_ store: VaultStore) {
-        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-fresh") { store.eraseEverything(); return }
         guard args.contains("-demo") else { return }
         store.eraseEverything()
         _ = try? store.create(master: "demo-only-not-real-0", useBiometrics: false)
@@ -24,6 +39,7 @@ enum DemoSeed {
         items.append(VaultItem(kind: .card, title: "Visa Business", fields: [.init(label: "Number", value: "4111111111114021", secret: true), .init(label: "Expires", value: "04/29")], lastUsed: Date().addingTimeInterval(-7200)))
         items.append(VaultItem(kind: .note, title: "Wi-Fi at the office", notes: "Network: Studio\nPassword: in the drawer"))
         store.add(items)
+        if args.contains("-locked") { store.lock() }
     }
 }
 #endif

@@ -3,6 +3,8 @@ settings:
   base:
     DEVELOPMENT_TEAM: YOURTEAMID          # your Apple developer team ID
     VAULT_SYNC_URL: https://your-domain.example/vault-sync/v/   # where you deployed sync-worker; leave empty to turn sync off
+    VAULT_PRIVACY_URL: ""   # public privacy policy page; shown in Settings and required by the App Store
+    VAULT_SUPPORT_URL: ""   # public support page; shown in Settings and required by the App Store
 targets: {}
 # Optional: per-target Release signing (Ad Hoc / Developer ID) goes under targets:
 #   Vault:

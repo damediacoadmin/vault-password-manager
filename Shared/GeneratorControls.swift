@@ -5,6 +5,26 @@ struct GeneratorControls: View {
     @Binding var options: PasswordGenerator.Options
 
     var body: some View {
+        #if os(iOS)
+        VStack(spacing: 4) {
+            Picker("Style", selection: $options.style) {
+                ForEach(PasswordGenerator.Options.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.vertical, 4)
+            if options.style == .characters {
+                Stepper(value: $options.length, in: 8...64) { label("Length", options.length) }
+                toggle("Special characters  ! # $ %", $options.symbols)
+                toggle("Numbers", $options.digits)
+            } else {
+                Stepper(value: $options.wordCount, in: 3...10) { label("Words", options.wordCount) }
+                toggle("Special characters  ! # $ %", $options.symbols)
+                toggle("Capital letters", $options.capitals)
+                toggle("Add a number", $options.number)
+            }
+        }
+        .onChange(of: options) { _, o in PasswordGenerator.saved = o }
+        #else
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(PasswordGenerator.Options.Style.allCases, id: \.self) { s in
@@ -30,6 +50,11 @@ struct GeneratorControls: View {
             }
         }
         .onChange(of: options) { _, o in PasswordGenerator.saved = o }
+        #endif
+    }
+
+    private func label(_ title: String, _ n: Int) -> some View {
+        HStack { Text(title).foregroundStyle(Ink.text); Spacer(); Text("\(n)").monospacedDigit().foregroundStyle(Ink.mid) }
     }
 
     private func stepper(_ label: String, _ v: Binding<Int>, _ r: ClosedRange<Int>) -> some View {

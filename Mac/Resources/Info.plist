@@ -12,7 +12,10 @@
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>NSUserActivityTypes</key><array><string>ASCredentialExchangeActivity</string></array>
 <key>VaultSyncURL</key><string>$(VAULT_SYNC_URL)</string>
+<key>VaultPrivacyURL</key><string>$(VAULT_PRIVACY_URL)</string>
+<key>VaultSupportURL</key><string>$(VAULT_SUPPORT_URL)</string>
 <key>AppIdentifierPrefix</key><string>$(AppIdentifierPrefix)</string>
 <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 </dict></plist>

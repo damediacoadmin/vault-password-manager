@@ -1,85 +1,143 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct HealthView: View {
-    @EnvironmentObject var store: VaultStore
-    var embedded = false
-    @State private var breached: Set<UUID> = []
-    @State private var checkedAt: Date?
-    @State private var checking = false
-    @State private var showing: ListBox?
+// MARK: - Health
 
-    var body: some View {
-        let content = ScrollView { body(HealthReport.build(store.items, breachedIDs: breached)) }
-            .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
-            .task { if checkedAt == nil { check() } }
-            .sheet(item: $showing) { box in
-                NavigationStack { ItemListView(title: box.title, ids: box.ids) }
-            }
-        if embedded { content.navigationTitle("HEALTH").navigationBarTitleDisplayMode(.inline) }
-        else { NavigationStack { content.toolbar(.hidden, for: .navigationBar) } }
-    }
+/// Last breach check, shared so the Vault list and Health agree on what needs fixing. Memory only.
+@MainActor final class BreachState: ObservableObject {
+    static let shared = BreachState()
+    @Published var breached: Set<UUID> = []
+    @Published var checkedAt: Date?
+    @Published var checking = false
 
-    private func body(_ r: HealthReport) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Eyebrow("Health")
-                Spacer()
-                Eyebrow(checking ? "Checking breaches..." : checkedAt.map { "Breach check \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
-            }
-            HStack(alignment: .lastTextBaseline, spacing: 12) {
-                Text("\(r.score)").font(.mono(88, .medium, relativeTo: .largeTitle)).tracking(-4).foregroundStyle(Ink.text)
-                Text(r.toFix == 0 ? "out of 100.\nNothing to fix." : "out of 100.\nFix \(r.toFix) to reach 100.")
-                    .font(.plex(15)).foregroundStyle(Ink.mid)
-            }
-            .padding(.top, 20)
-            .accessibilityElement(children: .combine)
-            ScoreBar(total: r.total, bad: r.toFix).padding(.top, 18)
-            Eyebrow("\(r.total) logins · \(r.total - r.toFix) ok · \(r.toFix) to fix").padding(.top, 8)
-            VStack(spacing: 0) {
-                Hairline()
-                row("Found in a breach", r.breached)
-                row("Reused", r.reused.flatMap { $0 })
-                row("Weak", r.weak)
-                row("Older than 2 years", r.old, quiet: true)
-            }
-            .padding(.top, 24)
-            Text("Breach checks send only the first 5 characters of a scrambled fingerprint, never a password.")
-                .font(.plex(13)).foregroundStyle(Ink.muted).padding(.top, 14)
-            Button(checking ? "Checking..." : "Check for breaches now", action: check)
-                .buttonStyle(InkButtonStyle(kind: .secondary)).disabled(checking || store.items.isEmpty).padding(.top, 16)
-        }
-        .padding(16)
-    }
-
-    private func row(_ title: String, _ items: [VaultItem], quiet: Bool = false) -> some View {
-        Button { if !items.isEmpty { showing = ListBox(title: title, ids: items.map(\.id)) } } label: {
-            VStack(spacing: 0) {
-                HStack {
-                    Text(title).font(.plex(16)).foregroundStyle(Ink.text)
-                    Spacer()
-                    Text("\(items.count)").font(.mono(17, .medium))
-                        .foregroundStyle(items.isEmpty ? Ink.muted : quiet ? Ink.mid : Ink.amber)
-                    Text("›").foregroundStyle(items.isEmpty ? .clear : Ink.muted).frame(width: 14)
-                }
-                .frame(minHeight: 56)
-                Hairline()
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func check() {
-        guard !checking, !store.items.isEmpty else { return }
+    func check(_ items: [VaultItem]) {
+        guard !checking, !items.isEmpty else { return }
         checking = true
-        let items = store.items
         Task {
             breached = await BreachCheck.breachedIDs(items)
             checkedAt = Date()
             checking = false
         }
+    }
+
+    func clear() { breached = []; checkedAt = nil }
+}
+
+struct HealthView: View {
+    @EnvironmentObject var store: VaultStore
+    @ObservedObject private var breaches = BreachState.shared
+    @State private var showing: ListBox?
+    private var breached: Set<UUID> { breaches.breached }
+    private var checkedAt: Date? { breaches.checkedAt }
+    private var checking: Bool { breaches.checking }
+
+    var body: some View {
+        NavigationStack {
+            content(HealthReport.build(store.items, breachedIDs: breached))
+                .navigationTitle("Health")
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(action: check) { Label("Check for Breaches", systemImage: "arrow.clockwise") }
+                            .disabled(checking || store.items.isEmpty)
+                    }
+                }
+                .task { if checkedAt == nil { check() } }
+                .sheet(item: $showing) { box in
+                    NavigationStack { ItemListView(title: box.title, ids: box.ids) }
+                }
+        }
+    }
+
+    private func content(_ r: HealthReport) -> some View {
+        List {
+            Section {
+                HStack(spacing: 20) {
+                    ZStack {
+                        HealthDial(score: r.score, toFix: r.toFix)
+                        VStack(spacing: 0) {
+                            Text("\(r.score)").font(.system(.largeTitle, design: .rounded).weight(.semibold)).monospacedDigit()
+                                .foregroundStyle(Ink.text)
+                            Text("of 100").font(.caption).foregroundStyle(Ink.muted)
+                        }
+                    }
+                    .frame(width: 128, height: 128)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(r.toFix == 0 ? "All clear" : "\(r.toFix) to fix")
+                            .font(.title2.weight(.semibold)).foregroundStyle(r.toFix == 0 ? Ink.text : Ink.amber)
+                        Text(r.toFix == 0 ? "Every login is strong and unique." : "Fix them to reach 100.")
+                            .font(.subheadline).foregroundStyle(Ink.mid)
+                        Text("\(r.total) login\(r.total == 1 ? "" : "s") checked").font(.footnote).foregroundStyle(Ink.muted)
+                            .padding(.top, 4)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Health score \(r.score) out of 100. \(r.toFix) logins to fix.")
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 16, leading: 4, bottom: 8, trailing: 4))
+            }
+            Section {
+                row("Found in a Breach", "exclamationmark.octagon", r.breached, severe: true)
+                row("Reused", "arrow.triangle.2.circlepath", r.reused.flatMap { $0 })
+                row("Weak", "lock.open", r.weak)
+                row("Older Than 2 Years", "clock", r.old, quiet: true)
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    if checking {
+                        HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Checking for breaches...") }
+                    } else if let checkedAt {
+                        Text("Breaches last checked at \(checkedAt.formatted(date: .omitted, time: .shortened)).")
+                    }
+                    Text("Breach checks send only the first 5 characters of a scrambled fingerprint, never a password.")
+                }
+            }
+        }
+        .inkList()
+    }
+
+    private func row(_ title: String, _ symbol: String, _ items: [VaultItem], quiet: Bool = false, severe: Bool = false) -> some View {
+        let tone = items.isEmpty ? Ink.muted : severe ? Ink.red : quiet ? Ink.mid : Ink.amber
+        return Button { if !items.isEmpty { showing = ListBox(title: title, ids: items.map(\.id)) } } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).foregroundStyle(tone).frame(width: 24)
+                Text(title).foregroundStyle(Ink.text)
+                Spacer()
+                Text("\(items.count)").monospacedDigit().foregroundStyle(tone)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                    .foregroundStyle(items.isEmpty ? .clear : Ink.muted)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(items.isEmpty)
+        .listRowBackground(Ink.row)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func check() { breaches.check(store.items) }
+}
+
+/// The score as the icon's dial: the ring fills clockwise to the score, amber while there is work to do.
+struct HealthDial: View {
+    let score: Int
+    let toFix: Int
+    var body: some View {
+        let n = 48
+        let lit = Int((Double(score) / 100 * Double(n)).rounded())
+        Canvas { ctx, size in
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            let outer = min(size.width, size.height) / 2
+            let inner = outer * 0.8
+            for i in 0..<n {
+                let a = Double(i) / Double(n) * 2 * .pi - .pi / 2
+                var p = Path()
+                p.move(to: CGPoint(x: c.x + cos(a) * inner, y: c.y + sin(a) * inner))
+                p.addLine(to: CGPoint(x: c.x + cos(a) * outer, y: c.y + sin(a) * outer))
+                let color = i < lit ? (toFix > 0 ? Ink.amber : Ink.green) : Ink.line
+                ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -93,110 +151,107 @@ struct ItemListView: View {
     private var items: [VaultItem] { ids.compactMap { id in store.items.first { $0.id == id } } }
     @Environment(\.dismiss) var dismiss
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                Hairline()
+        List {
+            Section {
                 ForEach(items) { it in
-                    NavigationLink { ItemDetailView(id: it.id) } label: { ItemRow(item: it) }.buttonStyle(.plain)
-                    Hairline()
+                    NavigationLink { ItemDetailView(id: it.id) } label: { ItemRow(item: it) }
+                        .listRowBackground(Ink.row)
                 }
             }
-            .padding(16)
         }
-        .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
-        .navigationTitle(title.uppercased()).navigationBarTitleDisplayMode(.inline)
-        .toolbar { CapsButton("Done") { dismiss() } }
+        .inkList()
+        .overlay { if items.isEmpty { ContentUnavailableView("All fixed", systemImage: "checkmark.shield") } }
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.fontWeight(.semibold) } }
     }
 }
 
-/// 50 segments: light for healthy logins, amber for ones to fix.
-struct ScoreBar: View {
-    let total: Int
-    let bad: Int
-    var body: some View {
-        let n = 50
-        let badCells = total == 0 ? 0 : max(bad > 0 ? 1 : 0, Int((Double(bad) / Double(total) * Double(n)).rounded()))
-        HStack(spacing: 2) {
-            ForEach(0..<n, id: \.self) { i in Rectangle().fill(i >= n - badCells ? Ink.amber : Ink.text).frame(height: 14) }
-        }
-        .accessibilityHidden(true)
-    }
-}
+// MARK: - Generator
 
 struct GeneratorView: View {
     @State private var options = PasswordGenerator.saved
     @State private var value = PasswordGenerator.make(PasswordGenerator.saved)
+    @State private var copies = 0
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack { Eyebrow("Generate"); Spacer(); Eyebrow("\(Int(PasswordGenerator.entropy(value))) bits") }
-                    HStack(spacing: 0) {
-                        ForEach(PasswordGenerator.Options.Style.allCases, id: \.self) { s in
-                            Button { options.style = s } label: {
-                                Text(s.rawValue).font(.plex(15, .medium)).foregroundStyle(options.style == s ? Ink.text : Ink.mid)
-                                    .frame(maxWidth: .infinity).frame(height: 44).background(options.style == s ? Ink.panelHi : .clear)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(options.style == s ? .isSelected : [])
-                            if s == .words { Rectangle().fill(Ink.line).frame(width: 1) }
-                        }
+            List {
+                Section {
+                    Picker("Style", selection: $options.style) {
+                        ForEach(PasswordGenerator.Options.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
-                    Panel {
-                        VStack(alignment: .leading, spacing: 18) {
-                            Text(colored(value)).font(.mono(18, .medium)).minimumScaleFactor(0.7).lineLimit(2).textSelection(.enabled)
-                            HStack(spacing: 8) {
-                                Button("New one") { value = PasswordGenerator.make(options) }.buttonStyle(InkButtonStyle(kind: .secondary))
-                                Button("Copy") { Clipboard.copy(value) }.buttonStyle(InkButtonStyle(kind: .primary))
-                            }
-                        }
-                        .padding(16)
-                    }
-                    Panel {
-                        VStack(spacing: 0) {
-                            if options.style == .words {
-                                stepper("Words", $options.wordCount, 3...10)
-                                Hairline()
-                                InkToggle(isOn: $options.capitals, label: "Capital letters").padding(.horizontal, 16).frame(minHeight: 56)
-                                Hairline()
-                                InkToggle(isOn: $options.number, label: "Add a number").padding(.horizontal, 16).frame(minHeight: 56)
-                            } else {
-                                stepper("Length", $options.length, 12...64)
-                                Hairline()
-                                InkToggle(isOn: $options.symbols, label: "Symbols").padding(.horizontal, 16).frame(minHeight: 56)
-                            }
-                        }
-                    }
-                    Text(options.style == .words ? "Easy to type on a TV, and it would take centuries to guess." : "Random characters pack the most strength into the fewest letters.")
-                        .font(.plex(13)).foregroundStyle(Ink.muted)
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
-                .padding(16)
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(colored(value)).font(.mono(22, .medium, relativeTo: .title3))
+                            .lineLimit(3).minimumScaleFactor(0.7).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                            .contentTransition(.opacity)
+                        let s = PasswordGenerator.strength(value)
+                        Label("\(s.rawValue.capitalized) · \(Int(PasswordGenerator.entropy(value))) bits",
+                              systemImage: s == .weak ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                            .font(.footnote).foregroundStyle(s == .weak ? Ink.amber : Ink.green)
+                    }
+                    .padding(.vertical, 6)
+                    .listRowBackground(Ink.row)
+                }
+                Section {
+                    HStack(spacing: 10) {
+                        Button { withAnimation(.snappy) { value = PasswordGenerator.make(options) } } label: {
+                            Label("New Password", systemImage: "arrow.clockwise").labelStyle(.titleOnly)
+                        }
+                        .buttonStyle(InkButtonStyle(kind: .secondary))
+                        Button { Clipboard.copy(value); copies += 1 } label: {
+                            Label("Copy", systemImage: "doc.on.doc").labelStyle(.titleOnly)
+                        }
+                        .buttonStyle(InkButtonStyle(kind: .primary))
+                    }
+                    .frame(maxWidth: 440)
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
+                Section {
+                    if options.style == .words {
+                        Stepper(value: $options.wordCount, in: 3...10) { stepperLabel("Words", options.wordCount) }
+                            .listRowBackground(Ink.row)
+                        Toggle("Capital letters", isOn: $options.capitals).tint(Ink.amber).listRowBackground(Ink.row)
+                        Toggle("Add a number", isOn: $options.number).tint(Ink.amber).listRowBackground(Ink.row)
+                    } else {
+                        Stepper(value: $options.length, in: 12...64) { stepperLabel("Length", options.length) }
+                            .listRowBackground(Ink.row)
+                        Toggle("Symbols", isOn: $options.symbols).tint(Ink.amber).listRowBackground(Ink.row)
+                    }
+                } footer: {
+                    Text(options.style == .words ? "Easy to type on a TV, and it would take centuries to guess." : "Random characters pack the most strength into the fewest letters.")
+                }
             }
-            .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
-            .toolbar(.hidden, for: .navigationBar)
+            .inkList()
+            .navigationTitle("Generator")
+            .sensoryFeedback(.success, trigger: copies)
+            .sensoryFeedback(.selection, trigger: value)
             .onChange(of: options) { _, o in value = PasswordGenerator.make(o); PasswordGenerator.saved = o }
         }
     }
 
-    private func stepper(_ label: String, _ v: Binding<Int>, _ range: ClosedRange<Int>) -> some View {
-        HStack(spacing: 0) {
-            Text(label).font(.plex(16)).foregroundStyle(Ink.text)
-            Spacer()
-            Button { if v.wrappedValue > range.lowerBound { v.wrappedValue -= 1 } } label: { Text("−").font(.mono(20)).frame(width: 44, height: 44) }
-                .accessibilityLabel("Fewer")
-            Text("\(v.wrappedValue)").font(.mono(17, .medium)).frame(minWidth: 28)
-            Button { if v.wrappedValue < range.upperBound { v.wrappedValue += 1 } } label: { Text("+").font(.mono(20)).frame(width: 44, height: 44) }
-                .accessibilityLabel("More")
-        }
-        .foregroundStyle(Ink.text).buttonStyle(.plain)
-        .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 56)
+    private func stepperLabel(_ label: String, _ n: Int) -> some View {
+        HStack { Text(label).foregroundStyle(Ink.text); Spacer(); Text("\(n)").monospacedDigit().foregroundStyle(Ink.mid) }
     }
 
     private func colored(_ s: String) -> AttributedString {
+        if options.style == .characters {
+            // Letters in white, digits and symbols in amber, so look-alike characters are easier to tell apart.
+            var a = AttributedString()
+            for ch in s {
+                var c = AttributedString(String(ch))
+                c.foregroundColor = ch.isLetter ? Ink.text : Ink.amber
+                a += c
+            }
+            return a
+        }
         var a = AttributedString()
         for part in s.split(separator: "-", omittingEmptySubsequences: false).enumerated() {
             if part.offset > 0 { var dash = AttributedString("-"); dash.foregroundColor = Ink.muted; a += dash }
@@ -207,6 +262,8 @@ struct GeneratorView: View {
         return a
     }
 }
+
+// MARK: - Settings
 
 struct SettingsView: View {
     @EnvironmentObject var store: VaultStore
@@ -221,68 +278,66 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Eyebrow("Settings")
-                    Eyebrow("Security").padding(.top, 12)
-                    Panel {
-                        VStack(spacing: 0) {
-                            if VaultCrypto.biometryAvailable {
-                                InkToggle(isOn: $bio, label: "Unlock with \(VaultCrypto.biometryName())").padding(.horizontal, 16).frame(minHeight: 56)
-                                Hairline()
-                            }
-                            HStack {
-                                Text("Lock after").font(.plex(16)).foregroundStyle(Ink.text)
-                                Spacer()
-                                Picker("Lock after", selection: $lockAfter) {
-                                    Text("Right away").tag(0); Text("1 minute").tag(60); Text("5 minutes").tag(300); Text("15 minutes").tag(900); Text("1 hour").tag(3600)
-                                }
-                                .labelsHidden().tint(Ink.amber)
-                            }
-                            .padding(.leading, 16).padding(.trailing, 4).frame(minHeight: 56)
-                            Hairline()
-                            settingsButton("Change master password") { changing = true }
-                            Hairline()
-                            settingsButton("Lock now") { store.lock() }
-                        }
+            Form {
+                Section("Security") {
+                    if VaultCrypto.biometryAvailable {
+                        Toggle("Unlock with \(VaultCrypto.biometryName())", isOn: $bio).tint(Ink.amber).listRowBackground(Ink.row)
                     }
-                    QuickUsernamesPanel().padding(.top, 12)
-                    SyncPanel(sync: sync).padding(.top, 12)
-                    TransferTrace()
-                    AutoFillTraceView()
-                    Eyebrow("Move to Vault").padding(.top, 12)
-                    Panel { settingsButton("Import Dashlane or CSV file") { importing = true } }
-                    Text("Choose the .zip or .csv file Dashlane made. It is read on this iPhone only. Delete the file afterwards, since it holds your passwords unprotected.")
-                        .font(.plex(13)).foregroundStyle(Ink.muted)
-                    Eyebrow("AutoFill").padding(.top, 12)
-                    Panel {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Open the Settings app, tap General, then AutoFill & Passwords, and turn on Vault.").font(.plex(15)).foregroundStyle(Ink.text)
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                Link(destination: url) { Text("OPEN SETTINGS").font(.mono(12, .medium)).tracking(1).foregroundStyle(Ink.amber) }
-                                    .frame(minHeight: 44)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    Picker("Lock After", selection: $lockAfter) {
+                        Text("Right away").tag(0); Text("1 minute").tag(60); Text("5 minutes").tag(300); Text("15 minutes").tag(900); Text("1 hour").tag(3600)
                     }
-                    Eyebrow("About").padding(.top, 12)
-                    Panel {
-                        VStack(spacing: 0) {
-                            info("Items", "\(store.items.count)"); Hairline()
-                            info("Encryption", "AES-256-GCM"); Hairline()
-                            info("Key storage", "Secure Enclave"); Hairline()
-                            info("Version", Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
-                        }
-                    }
-                    if let error { Text(error).font(.plex(14)).foregroundStyle(Ink.red) }
-                    Button("Erase vault from this iPhone") { confirmErase = true }
-                        .buttonStyle(InkButtonStyle(kind: .destructive)).padding(.top, 12)
+                    .tint(Ink.mid)
+                    .listRowBackground(Ink.row)
+                    navRow("Change Master Password") { changing = true }
+                    Button { store.lock() } label: { Text("Lock Now").foregroundStyle(Ink.amber) }
+                        .listRowBackground(Ink.row)
                 }
-                .padding(16)
+                QuickUsernamesSection()
+                SyncSections(sync: sync)
+                Section {
+                    navRow("Import from Dashlane or CSV") { importing = true }
+                } header: {
+                    Text("Move to Vault")
+                } footer: {
+                    Text("Choose the .zip or .csv file Dashlane made. It is read on this iPhone only. Delete the file afterwards, since it holds your passwords unprotected.")
+                }
+                Section {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Link(destination: url) {
+                            HStack {
+                                Text("Open Settings").foregroundStyle(Ink.text)
+                                Spacer()
+                                Image(systemName: "arrow.up.forward").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
+                            }
+                        }
+                        .listRowBackground(Ink.row)
+                    }
+                } header: {
+                    Text("AutoFill")
+                } footer: {
+                    Text("In Settings, tap General, then AutoFill & Passwords, and turn on Vault.")
+                }
+                Section("About") {
+                    info("Items", "\(store.items.count)")
+                    info("Encryption", "AES-256-GCM")
+                    info("Key storage", "Secure Enclave")
+                    info("Version", Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                    if let url = AppLinks.privacy { linkRow("Privacy Policy", url) }
+                    if let url = AppLinks.support { linkRow("Help and Support", url) }
+                    NavigationLink("Diagnostics") { DiagnosticsView() }.listRowBackground(Ink.row)
+                }
+                Section {
+                    Button("Erase Vault from This iPhone", role: .destructive) { confirmErase = true }
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Ink.row)
+                } footer: {
+                    if let error { Text(error).foregroundStyle(Ink.red) }
+                }
             }
-            .background(Ink.bg.ignoresSafeArea())
+            .inkList()
+            .listSectionSpacing(28)
             .dismissesKeyboard()
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Settings")
             .onAppear { bio = store.hasBiometrics; lockAfter = VaultStore.autoLockSeconds }
             .onChange(of: bio) { _, v in
                 guard v != store.hasBiometrics else { return }
@@ -304,25 +359,67 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $changing) { NavigationStack { ChangeMasterView() } }
             .confirmationDialog("Erase every item from this iPhone? This cannot be undone.", isPresented: $confirmErase, titleVisibility: .visible) {
-                Button("Erase vault", role: .destructive) { store.eraseEverything() }
+                if sync.enabled && Sync.configured {
+                    Button("Erase and delete synced copy", role: .destructive) {
+                        Task {
+                            do { try await sync.deleteServerCopy(); store.eraseEverything(); error = nil }
+                            catch { self.error = "Nothing was erased. " + error.localizedDescription }
+                        }
+                    }
+                    Button("Erase from this iPhone only", role: .destructive) { store.eraseEverything() }
+                } else {
+                    Button("Erase vault", role: .destructive) { store.eraseEverything() }
+                }
             }
         }
     }
 
-    private func settingsButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func navRow(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack { Text(title).font(.plex(16)).foregroundStyle(Ink.text); Spacer(); Text("›").foregroundStyle(Ink.muted) }
-                .padding(.horizontal, 16).frame(minHeight: 56).contentShape(Rectangle())
+            HStack {
+                Text(title).foregroundStyle(Ink.text)
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowBackground(Ink.row)
+    }
+
+    private func linkRow(_ title: String, _ url: URL) -> some View {
+        Link(destination: url) {
+            HStack {
+                Text(title).foregroundStyle(Ink.text)
+                Spacer()
+                Image(systemName: "arrow.up.forward").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
+            }
+        }
+        .listRowBackground(Ink.row)
     }
 
     private func info(_ k: String, _ v: String) -> some View {
-        HStack { Text(k).font(.plex(16)).foregroundStyle(Ink.text); Spacer(); Text(v).font(.mono(14)).foregroundStyle(Ink.muted) }
-            .padding(.horizontal, 16).frame(minHeight: 52)
+        LabeledContent(k) { Text(v).foregroundStyle(Ink.muted) }
+            .foregroundStyle(Ink.text)
+            .listRowBackground(Ink.row)
     }
 }
 
+/// Technical traces for troubleshooting AutoFill and app-to-app transfers. No secrets.
+struct DiagnosticsView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                AutoFillTraceView()
+                TransferTrace()
+            }
+            .padding(.horizontal, 16).padding(.bottom, 24)
+        }
+        .background(Ink.bg.ignoresSafeArea())
+        .navigationTitle("Diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
 
 struct ImportReview: View {
     @EnvironmentObject var store: VaultStore
@@ -330,39 +427,43 @@ struct ImportReview: View {
     var done: () -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Eyebrow("Move from Dashlane")
-                Text("\(result.items.count) items ready to move").font(.plex(24, .semibold)).foregroundStyle(Ink.text)
-                Text("Read on this iPhone only from \(result.files.joined(separator: ", ")).").font(.plex(14)).foregroundStyle(Ink.mid)
-                Panel {
-                    VStack(spacing: 0) {
-                        line("Logins", result.count(.login)); Hairline()
-                        line("One-time codes, inside logins", result.otpCount); Hairline()
-                        line("Secure notes", result.count(.note)); Hairline()
-                        line("Cards and bank accounts", result.count(.card) + result.count(.bank)); Hairline()
-                        line("IDs and personal info", result.count(.identity) + result.count(.personal))
-                    }
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(result.items.count) items ready to move").font(.title2.weight(.semibold)).foregroundStyle(Ink.text)
+                    Text("Read on this iPhone only from \(result.files.joined(separator: ", ")).").font(.subheadline).foregroundStyle(Ink.mid)
                 }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 4))
+            }
+            Section {
+                line("Logins", result.count(.login))
+                line("One-time codes, inside logins", result.otpCount)
+                line("Secure notes", result.count(.note))
+                line("Cards and bank accounts", result.count(.card) + result.count(.bank))
+                line("IDs and personal info", result.count(.identity) + result.count(.personal))
+            } footer: {
                 if !result.passkeySites.isEmpty {
                     Text("\(result.passkeySites.count) sites used a passkey that a file cannot carry. Set them up again: \(result.passkeySites.joined(separator: ", ")).")
-                        .font(.plex(13)).foregroundStyle(Ink.amber)
+                        .foregroundStyle(Ink.amber)
                 }
-                HStack(spacing: 8) {
-                    Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary))
-                    Button("Move \(result.items.count) items") { store.add(result.items); done() }.buttonStyle(InkButtonStyle(kind: .primary))
-                }
-                .padding(.top, 12)
             }
-            .padding(16)
+            Section {
+                Button("Move \(result.items.count) Items") { store.add(result.items); done() }
+                    .buttonStyle(InkButtonStyle(kind: .primary))
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            }
         }
-        .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
+        .inkList()
+        .navigationTitle("Move from Dashlane")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: done) } }
     }
 
     private func line(_ k: String, _ n: Int) -> some View {
-        HStack { Text(k).font(.plex(15)).foregroundStyle(Ink.text); Spacer(); Text("\(n)").font(.mono(15, .medium)).foregroundStyle(Ink.text) }
-            .padding(.horizontal, 16).frame(minHeight: 46)
+        LabeledContent(k) { Text("\(n)").monospacedDigit().foregroundStyle(Ink.mid) }
+            .foregroundStyle(Ink.text)
+            .listRowBackground(Ink.row)
     }
 }
 
@@ -374,27 +475,33 @@ struct ChangeMasterView: View {
     @State private var confirm = ""
     @State private var error: String?
 
+    private var valid: Bool { new.count >= 12 && new == confirm && !current.isEmpty }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Panel {
-                    VStack(spacing: 0) {
-                        InkField(label: "Current master password", text: $current, secure: true); Hairline()
-                        InkField(label: "New master password", text: $new, secure: true); Hairline()
-                        InkField(label: "Type it again", text: $confirm, secure: true)
-                    }
-                }
-                if let error { Text(error).font(.plex(14)).foregroundStyle(Ink.red) }
-                Button("Save new password") {
+        Form {
+            Section {
+                SecureField("Current master password", text: $current).textContentType(.password).listRowBackground(Ink.row)
+            }
+            Section {
+                SecureField("New master password", text: $new).textContentType(.newPassword).listRowBackground(Ink.row)
+                SecureField("Type it again", text: $confirm).textContentType(.newPassword).listRowBackground(Ink.row)
+            } footer: {
+                if let error { Text(error).foregroundStyle(Ink.red) }
+                else if !confirm.isEmpty && new != confirm { Text("The two new passwords don't match yet.") }
+                else { Text("At least 12 characters. Five random words works well.") }
+            }
+        }
+        .inkList()
+        .dismissesKeyboard()
+        .navigationTitle("Master Password").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                SaveButton {
                     do { try store.changeMaster(current: current, new: new); dismiss() } catch { self.error = error.localizedDescription }
                 }
-                .buttonStyle(InkButtonStyle(kind: .primary)).disabled(new.count < 12 || new != confirm || current.isEmpty)
+                .disabled(!valid)
             }
-            .padding(16)
         }
-        .background(Ink.bg.ignoresSafeArea())
-            .dismissesKeyboard()
-        .navigationTitle("MASTER PASSWORD").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { CapsButton("Cancel", color: Ink.mid) { dismiss() } } }
     }
 }

@@ -52,6 +52,9 @@ struct SyncPanel: View {
     @State private var joining = false
     @State private var linkingChrome = false
     @State private var rotating = false
+    @State private var confirmDelete = false
+    @State private var deleting = false
+    @State private var deleteNote: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -117,6 +120,20 @@ struct SyncPanel: View {
                         .padding(.horizontal, 16).frame(minHeight: 60).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    if sync.enabled && Sync.configured {
+                        Hairline()
+                        Button { confirmDelete = true } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(deleting ? "Deleting synced copy..." : "Delete synced copy").font(.plex(15)).foregroundStyle(Ink.red)
+                                    Text("Remove your encrypted vault from the sync server").font(.plex(12)).foregroundStyle(Ink.muted)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16).frame(minHeight: 60).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).disabled(deleting)
+                    }
                     Hairline()
                     Button { joining = true } label: {
                         HStack { Text("Join a vault from another device").font(.plex(15)).foregroundStyle(Ink.text); Spacer(); Text("›").foregroundStyle(Ink.muted) }
@@ -125,6 +142,19 @@ struct SyncPanel: View {
                     .buttonStyle(.plain)
                 }
             }
+            if let deleteNote { Text(deleteNote).font(.plex(13)).foregroundStyle(Ink.mid) }
+        }
+        .confirmationDialog("Delete the synced copy from the server?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete synced copy", role: .destructive) {
+                deleting = true; deleteNote = nil
+                Task {
+                    do { try await sync.deleteServerCopy(); deleteNote = "Synced copy deleted. Sync is off. Your items are still on this device." }
+                    catch { deleteNote = error.localizedDescription }
+                    deleting = false
+                }
+            }
+        } message: {
+            Text("Sync turns off and your other devices stop syncing. Your items stay on this device. To sync again later, rotate the vault key first.")
         }
         .sheet(isPresented: $joining) { JoinVaultView(sync: sync) { joining = false } }
         .sheet(isPresented: $rotating) { RotateVaultView(sync: sync) { rotating = false } }
@@ -142,6 +172,120 @@ struct SyncPanel: View {
         }
     }
 }
+
+#if os(iOS)
+/// iPhone Settings version of SyncPanel, as native form sections. Same actions and confirmations.
+struct SyncSections: View {
+    @EnvironmentObject var store: VaultStore
+    @ObservedObject var sync: Sync
+    @State private var joining = false
+    @State private var linkingChrome = false
+    @State private var rotating = false
+    @State private var confirmDelete = false
+    @State private var deleting = false
+    @State private var deleteNote: String?
+
+    var body: some View {
+        Section {
+            InkToggle(isOn: Binding(get: { sync.enabled }, set: { sync.setEnabled($0) }),
+                      label: "Sync with Your Other Devices")
+                .listRowBackground(Ink.row)
+            if sync.enabled {
+                LabeledContent("Status") { SyncBadge(sync: sync) }
+                    .foregroundStyle(Ink.text).listRowBackground(Ink.row)
+            }
+        } header: {
+            Text("Sync")
+        } footer: {
+            Text("Scrambled on this device first. The server only sees ciphertext.")
+        }
+        if sync.enabled {
+            Section("Connected Devices") {
+                deviceRow(Sync.thisDevice, me: true)
+                ForEach(sync.otherDevices) { deviceRow($0, me: false) }
+            }
+            if let code = sync.syncCode {
+                Section {
+                    VStack(spacing: 12) {
+                        QRCodeImage(text: JoinLink.make(code)).frame(width: 176, height: 176)
+                        Text(code).font(.mono(15, .medium)).foregroundStyle(Ink.amber).textSelection(.enabled)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 8)
+                    .listRowBackground(Ink.row)
+                } header: {
+                    Text("Add Another Device")
+                } footer: {
+                    Text("On the other device, choose Join a vault, then scan this code or type it, and enter your saved recovery code.")
+                }
+            }
+        }
+        Section("Devices and Keys") {
+            #if VAULT_APP
+            navRow("Link Chrome", "Scan the QR code in the Vault Chrome extension") { linkingChrome = true }
+            #endif
+            navRow("Join a Vault from Another Device", nil) { joining = true }
+            navRow("Rotate Vault Key and Recovery Code", "Disconnects old devices and replaces the saved recovery code") { rotating = true }
+            if sync.enabled && Sync.configured {
+                Button { confirmDelete = true } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(deleting ? "Deleting Synced Copy..." : "Delete Synced Copy").foregroundStyle(Ink.red)
+                        Text("Removes your encrypted vault from the sync server").font(.footnote).foregroundStyle(Ink.muted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(deleting)
+                .listRowBackground(Ink.row)
+            }
+            if let deleteNote { Text(deleteNote).font(.footnote).foregroundStyle(Ink.mid).listRowBackground(Ink.row) }
+        }
+        .confirmationDialog("Delete the synced copy from the server?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete synced copy", role: .destructive) {
+                deleting = true; deleteNote = nil
+                Task {
+                    do { try await sync.deleteServerCopy(); deleteNote = "Synced copy deleted. Sync is off. Your items are still on this device." }
+                    catch { deleteNote = error.localizedDescription }
+                    deleting = false
+                }
+            }
+        } message: {
+            Text("Sync turns off and your other devices stop syncing. Your items stay on this device. To sync again later, rotate the vault key first.")
+        }
+        .sheet(isPresented: $joining) { JoinVaultView(sync: sync) { joining = false } }
+        .sheet(isPresented: $rotating) { RotateVaultView(sync: sync) { rotating = false } }
+        #if VAULT_APP
+        .fullScreenCover(isPresented: $linkingChrome) { LinkChromeView(sync: sync) { linkingChrome = false } }
+        #endif
+    }
+
+    private func navRow(_ title: String, _ detail: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(Ink.text)
+                    if let detail { Text(detail).font(.footnote).foregroundStyle(Ink.muted) }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Ink.row)
+    }
+
+    private func deviceRow(_ d: SyncedDevice, me: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: d.platform == "Mac" ? "laptopcomputer" : d.platform == "Chrome" ? "globe" : "iphone")
+                .foregroundStyle(Ink.mid).frame(width: 24)
+            Text(me ? "\(d.name) (this device)" : d.name).foregroundStyle(Ink.text)
+            Spacer()
+            Text(me ? "Now" : d.lastSeen.formatted(.relative(presentation: .named))).font(.subheadline).foregroundStyle(Ink.muted)
+        }
+        .listRowBackground(Ink.row)
+    }
+}
+#endif
 
 struct RotateVaultView: View {
     @ObservedObject var sync: Sync

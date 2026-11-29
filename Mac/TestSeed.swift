@@ -32,6 +32,11 @@ enum TestSeed {
             print("TEST_TOKEN \(Sync.token(store.syncKey!))")
             print("RECOVERY \(result.recoveryCode)")
         }; return }
+        if env["VAULT_TEST_DELETE_REMOTE"] == "1" { act { try store.unlock(master: master)
+            let sync = Sync(store: store); sync.enabled = true
+            try await sync.deleteServerCopy()
+            print("DELETED \(Sync.vaultID(store.syncKey!)) sync=\(sync.enabled) items=\(store.items.count)")
+        }; return }
         store.eraseEverything()
         VaultKeychain.delete("browserPairs")
         let recovery = try? store.create(master: master, useBiometrics: false)

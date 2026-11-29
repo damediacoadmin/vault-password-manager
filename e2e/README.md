@@ -18,7 +18,8 @@ The local security regressions `security_envelope_test.mjs`, `security_link_hija
 `security_worker_size_test.mjs` also use this Worker. Run `security_rollback_test.mjs`
 and `security_rotation_test.mjs` against the same local Worker to verify replay
 handling, key rotation, recovery-code replacement, conditional retirement, and
-crash recovery. `security_chrome_rollback_test.mjs` mocks fetch and never reaches
+crash recovery. `security_delete_copy_test.mjs` checks that "Delete synced copy" removes the
+server copy, turns sync off and keeps the items on the device. `security_chrome_rollback_test.mjs` mocks fetch and never reaches
 the network. The native tests use a Debug
 `VAULT_TEST_MODE=1` vault and clean it up with `VAULT_TEST_CLEANUP=1`.
 The Chrome tests use a temporary local HTTPS certificate and need `playwright-core` on `NODE_PATH` and Chrome for Testing

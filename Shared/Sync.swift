@@ -277,6 +277,36 @@ final class Sync: ObservableObject {
         return RotationResult(recoveryCode: code)
     }
 
+    /// Deletes the encrypted copy on the sync server and turns sync off on this device. The server
+    /// keeps only a "retired" marker so an old device cannot recreate it, so other devices stop
+    /// syncing. Items stay on this device. Syncing again later needs a rotated vault key.
+    func deleteServerCopy() async throws {
+        guard !busy else { throw RotationError.busy }
+        guard let k = store.syncKey else { throw VaultError.noVault }
+        guard Self.configured else { throw RotationError.serverUnavailable }
+        busy = true
+        pushTask?.cancel()
+        defer { busy = false }
+        let id = Self.vaultID(k), token = Self.token(k)
+        var deleted = false
+        for _ in 0..<3 where !deleted {
+            let remote: (version: Int, payload: Data)?
+            do { remote = try await Self.getRemote(id: id, token: token) }
+            catch SyncError.retired { remote = nil }
+            catch { throw RotationError.serverUnavailable }
+            guard let remote else { deleted = true; break }   // nothing left on the server
+            do { try await Self.retire(id: id, token: token, version: remote.version); deleted = true }
+            catch RotationError.changed { continue }          // another device just wrote; read again
+        }
+        guard deleted else { throw RotationError.changed }
+        enabled = false
+        UserDefaults.standard.set(false, forKey: Self.enabledKey)
+        UserDefaults.standard.removeObject(forKey: Self.versionKey)
+        VaultKeychain.delete("syncCheckpoint")
+        version = 0
+        status = "Off"; state = .off; lastSynced = nil
+    }
+
     private static func retire(id: String, token: String, version: Int) async throws {
         var req = URLRequest(url: base.appendingPathComponent(id))
         req.httpMethod = "DELETE"
