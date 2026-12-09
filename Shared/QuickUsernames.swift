@@ -120,7 +120,7 @@ struct QuickUsernamesSection: View {
         } header: {
             Text("My Emails and Usernames")
         } footer: {
-            Text("These show first as one-tap choices when you create a login, and sync to your other devices. Swipe left to remove one.")
+            Text("These show first as one-tap choices when you create a login. Swipe left to remove one.")
         }
     }
 

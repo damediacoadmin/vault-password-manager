@@ -9,12 +9,20 @@ import UniformTypeIdentifiers
     @Published var breached: Set<UUID> = []
     @Published var checkedAt: Date?
     @Published var checking = false
+    /// Real progress of the running check: range lookups finished and total, plus passwords being checked.
+    @Published var lookupsDone = 0
+    @Published var lookupsTotal = 0
+    @Published var passwordsChecked = 0
 
     func check(_ items: [VaultItem]) {
         guard !checking, !items.isEmpty else { return }
         checking = true
+        lookupsDone = 0; lookupsTotal = 0
+        passwordsChecked = items.filter { $0.kind == .login && !$0.password.isEmpty }.count
         Task {
-            breached = await BreachCheck.breachedIDs(items)
+            breached = await BreachCheck.breachedIDs(items) { [weak self] done, total in
+                self?.lookupsDone = done; self?.lookupsTotal = total
+            }
             checkedAt = Date()
             checking = false
         }
@@ -53,7 +61,7 @@ struct HealthView: View {
             Section {
                 HStack(spacing: 20) {
                     ZStack {
-                        HealthDial(score: r.score, toFix: r.toFix)
+                        DialMark(progress: Double(r.score) / 100, lit: r.toFix > 0 ? Ink.amber : Ink.green, index: nil, showsCenter: false, weight: 0.045)
                         VStack(spacing: 0) {
                             Text("\(r.score)").font(.system(.largeTitle, design: .rounded).weight(.semibold)).monospacedDigit()
                                 .foregroundStyle(Ink.text)
@@ -62,11 +70,11 @@ struct HealthView: View {
                     }
                     .frame(width: 128, height: 128)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(r.toFix == 0 ? "All clear" : "\(r.toFix) to fix")
+                        Text(r.toFix == 0 ? "All clear" : "\(r.toFix) login\(r.toFix == 1 ? "" : "s") to fix")
                             .font(.title2.weight(.semibold)).foregroundStyle(r.toFix == 0 ? Ink.text : Ink.amber)
-                        Text(r.toFix == 0 ? "Every login is strong and unique." : "Fix them to reach 100.")
+                        Text(r.toFix == 0 ? "Every login is strong and unique." : "Each fix raises your score.")
                             .font(.subheadline).foregroundStyle(Ink.mid)
-                        Text("\(r.total) login\(r.total == 1 ? "" : "s") checked").font(.footnote).foregroundStyle(Ink.muted)
+                        Text("Scored on \(r.total) login\(r.total == 1 ? "" : "s"). Cards and notes aren't scored.").font(.footnote).foregroundStyle(Ink.muted)
                             .padding(.top, 4)
                     }
                     Spacer(minLength: 0)
@@ -74,7 +82,7 @@ struct HealthView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Health score \(r.score) out of 100. \(r.toFix) logins to fix.")
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 16, leading: 4, bottom: 8, trailing: 4))
+                .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 4))
             }
             Section {
                 row("Found in a Breach", "exclamationmark.octagon", r.breached, severe: true)
@@ -82,9 +90,9 @@ struct HealthView: View {
                 row("Weak", "lock.open", r.weak)
                 row("Older Than 2 Years", "clock", r.old, quiet: true)
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
                     if checking {
-                        HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Checking for breaches...") }
+                        BreachProgress(done: breaches.lookupsDone, total: breaches.lookupsTotal, passwords: breaches.passwordsChecked)
                     } else if let checkedAt {
                         Text("Breaches last checked at \(checkedAt.formatted(date: .omitted, time: .shortened)).")
                     }
@@ -102,7 +110,7 @@ struct HealthView: View {
                 Image(systemName: symbol).foregroundStyle(tone).frame(width: 24)
                 Text(title).foregroundStyle(Ink.text)
                 Spacer()
-                Text("\(items.count)").monospacedDigit().foregroundStyle(tone)
+                Text("\(items.count)").monospacedDigit().foregroundStyle(severe && !items.isEmpty ? Ink.amber : tone)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                     .foregroundStyle(items.isEmpty ? .clear : Ink.muted)
             }
@@ -122,22 +130,41 @@ struct HealthDial: View {
     let score: Int
     let toFix: Int
     var body: some View {
-        let n = 48
+        let n = 24
         let lit = Int((Double(score) / 100 * Double(n)).rounded())
         Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
             let outer = min(size.width, size.height) / 2
-            let inner = outer * 0.8
+            let inner = outer * 0.74
             for i in 0..<n {
                 let a = Double(i) / Double(n) * 2 * .pi - .pi / 2
                 var p = Path()
                 p.move(to: CGPoint(x: c.x + cos(a) * inner, y: c.y + sin(a) * inner))
                 p.addLine(to: CGPoint(x: c.x + cos(a) * outer, y: c.y + sin(a) * outer))
                 let color = i < lit ? (toFix > 0 ? Ink.amber : Ink.green) : Ink.line
-                ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: max(3, outer * 0.075), lineCap: .round))
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// The breach check's real progress: one lookup per 5-character fingerprint prefix, counted as each returns.
+struct BreachProgress: View {
+    let done: Int
+    let total: Int
+    let passwords: Int
+    var body: some View {
+        HStack(spacing: 10) {
+            DialMark(ticks: 24, progress: total == 0 ? 0 : Double(done) / Double(total), lit: Ink.amber, showsCenter: false)
+                .frame(width: 22, height: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Checking \(passwords) password\(passwords == 1 ? "" : "s") against known breaches")
+                Text(total == 0 ? "Preparing fingerprints" : "\(done) of \(total) lookups done")
+                    .font(.footnote.monospacedDigit())
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -177,10 +204,7 @@ struct GeneratorView: View {
         NavigationStack {
             List {
                 Section {
-                    Picker("Style", selection: $options.style) {
-                        ForEach(PasswordGenerator.Options.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    InkSegmented(selection: $options.style, options: PasswordGenerator.Options.Style.allCases) { $0.rawValue }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 }
@@ -191,9 +215,14 @@ struct GeneratorView: View {
                             .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
                             .contentTransition(.opacity)
                         let s = PasswordGenerator.strength(value)
-                        Label("\(s.rawValue.capitalized) · \(Int(PasswordGenerator.entropy(value))) bits",
-                              systemImage: s == .weak ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
-                            .font(.footnote).foregroundStyle(s == .weak ? Ink.amber : Ink.green)
+                        let bits = Int(PasswordGenerator.entropy(value))
+                        HStack(spacing: 10) {
+                            MiniDial(progress: min(Double(bits) / 80, 1), tone: s == .weak ? Ink.red : Ink.amber, size: 22)
+                            Text("\(s.rawValue.uppercased()) · \(bits) BITS")
+                                .font(.mono(12, .medium, relativeTo: .footnote)).tracking(1)
+                                .foregroundStyle(s == .weak ? Ink.red : Ink.mid)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                     .padding(.vertical, 6)
                     .listRowBackground(Ink.row)
@@ -216,12 +245,12 @@ struct GeneratorView: View {
                 }
                 Section {
                     if options.style == .words {
-                        Stepper(value: $options.wordCount, in: 3...10) { stepperLabel("Words", options.wordCount) }
+                        TickSlider(label: "Words", value: $options.wordCount, range: 3...10)
                             .listRowBackground(Ink.row)
                         Toggle("Capital letters", isOn: $options.capitals).tint(Ink.amber).listRowBackground(Ink.row)
                         Toggle("Add a number", isOn: $options.number).tint(Ink.amber).listRowBackground(Ink.row)
                     } else {
-                        Stepper(value: $options.length, in: 12...64) { stepperLabel("Length", options.length) }
+                        TickSlider(label: "Length", value: $options.length, range: 12...64)
                             .listRowBackground(Ink.row)
                         Toggle("Symbols", isOn: $options.symbols).tint(Ink.amber).listRowBackground(Ink.row)
                     }
@@ -230,6 +259,7 @@ struct GeneratorView: View {
                 }
             }
             .inkList()
+            .listSectionSpacing(16)
             .navigationTitle("Generator")
             .sensoryFeedback(.success, trigger: copies)
             .sensoryFeedback(.selection, trigger: value)
@@ -237,9 +267,6 @@ struct GeneratorView: View {
         }
     }
 
-    private func stepperLabel(_ label: String, _ n: Int) -> some View {
-        HStack { Text(label).foregroundStyle(Ink.text); Spacer(); Text("\(n)").monospacedDigit().foregroundStyle(Ink.mid) }
-    }
 
     private func colored(_ s: String) -> AttributedString {
         if options.style == .characters {
@@ -279,17 +306,40 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    HStack(spacing: 14) {
+                        DialMark(lit: Ink.amber, weight: 0.045).frame(width: 52, height: 52)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(store.items.count) item\(store.items.count == 1 ? "" : "s"), sealed").font(.headline).foregroundStyle(Ink.text)
+                            Text("ENCRYPTED · " + (lockAfter == 0 ? "LOCKS RIGHT AWAY" : "LOCKS AFTER \(lockShort)")).font(.mono(11, .medium, relativeTo: .footnote)).tracking(1).foregroundStyle(Ink.mid)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                }
                 Section("Security") {
                     if VaultCrypto.biometryAvailable {
                         Toggle("Unlock with \(VaultCrypto.biometryName())", isOn: $bio).tint(Ink.amber).listRowBackground(Ink.row)
                     }
-                    Picker("Lock After", selection: $lockAfter) {
-                        Text("Right away").tag(0); Text("1 minute").tag(60); Text("5 minutes").tag(300); Text("15 minutes").tag(900); Text("1 hour").tag(3600)
+                    Menu {
+                        Picker("Lock After", selection: $lockAfter) {
+                            Text("Right away").tag(0); Text("1 minute").tag(60); Text("5 minutes").tag(300); Text("15 minutes").tag(900); Text("1 hour").tag(3600)
+                        }
+                    } label: {
+                        HStack {
+                            Text("Lock After").foregroundStyle(Ink.text)
+                            Spacer()
+                            Text(lockLabel).foregroundStyle(Ink.mid)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Ink.muted)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .tint(Ink.mid)
+                    .accessibilityLabel("Lock After, \(lockLabel)")
                     .listRowBackground(Ink.row)
                     navRow("Change Master Password") { changing = true }
-                    Button { store.lock() } label: { Text("Lock Now").foregroundStyle(Ink.amber) }
+                    Button { store.lock() } label: { Text("Lock Now").fontWeight(.semibold).foregroundStyle(Ink.amber) }
                         .listRowBackground(Ink.row)
                 }
                 QuickUsernamesSection()
@@ -372,6 +422,14 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var lockShort: String {
+        lockAfter < 60 ? "\(lockAfter) SEC" : lockAfter % 3600 == 0 ? "\(lockAfter / 3600) HR" : "\(lockAfter / 60) MIN"
+    }
+
+    private var lockLabel: String {
+        switch lockAfter { case 0: return "Right away"; case 60: return "1 minute"; case 300: return "5 minutes"; case 900: return "15 minutes"; case 3600: return "1 hour"; default: return "\(lockAfter / 60) minutes" }
     }
 
     private func navRow(_ title: String, action: @escaping () -> Void) -> some View {

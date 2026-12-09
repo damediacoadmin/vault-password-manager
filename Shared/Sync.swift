@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-private struct SyncCheckpoint: Codable {
+struct SyncCheckpoint: Codable {
     var id: String
     var version: Int
     var digest: Data
@@ -86,9 +86,10 @@ final class Sync: ObservableObject {
     private var busy = false
 
     enum SyncError: LocalizedError {
-        case rollback, retired
+        case rollback, retired, wouldEmpty
         var errorDescription: String? {
             switch self {
+            case .wouldEmpty: return "Sync paused: this device would remove most of your synced items. Nothing was sent."
             case .rollback: return "Rollback detected. The sync server returned an older or mismatched vault."
             case .retired: return "This vault copy was retired. Rejoin from an active device."
             }
@@ -337,17 +338,20 @@ final class Sync: ObservableObject {
         guard enabled, !busy, let k = store.syncKey else { return }
         guard Self.configured else { status = "No sync server set in this build"; state = .offline; return }
         busy = true; defer { busy = false }
-        status = "Syncing..."
+        status = "Fetching the sealed copy"
         if state != .synced { state = .syncing }
         let id = Self.vaultID(k), tok = Self.token(k)
         do {
             // Pull and merge first.
+            var remoteCount = 0
             let fetched = try await Self.getRemote(id: id, token: tok)
             guard stillOnVault(id) else { throw RotationError.changed }
             if let remote = fetched {
                 let p = try Self.checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
                 try Self.pin(id: id, version: remote.version, sealed: remote.payload)
                 version = remote.version
+                remoteCount = p.items.count
+                status = "Merging \(p.items.count) items"
                 store.applyRemote(p)
             } else {
                 if try Self.checkpoint(for: id) != nil { throw SyncError.rollback }
@@ -357,6 +361,10 @@ final class Sync: ObservableObject {
             // Push the merged result.
             var pushed = false
             for _ in 0..<3 {
+                // Guard: never upload a copy that has lost most of what the server holds
+                // (an empty or damaged local vault must not wipe the other devices).
+                if remoteCount >= 10, store.payload.items.count * 2 < remoteCount { throw SyncError.wouldEmpty }
+                status = "Sealing and uploading"
                 var outgoing = store.payload
                 outgoing.syncRevision = version + 1
                 let sealed = try VaultCrypto.sealPayload(outgoing, key: k)
@@ -372,16 +380,22 @@ final class Sync: ObservableObject {
                     let remote = try Self.checkedRemote(version: v, sealed: remoteSealed, id: id, key: k)
                     try Self.pin(id: id, version: v, sealed: remoteSealed)
                     version = v
+                    remoteCount = remote.items.count
                     store.applyRemote(remote)
                 }
             }
             guard pushed else { throw URLError(.cannotParseResponse) }
             UserDefaults.standard.set(version, forKey: Self.versionKey)
+            Diag.log.notice("sync ok id=\(String(id.prefix(6)), privacy: .public) version=\(self.version, privacy: .public) remoteItems=\(remoteCount, privacy: .public) items=\(self.store.payload.items.count, privacy: .public)")
             lastSynced = Date()
             status = "Up to date"
             state = .synced
+        } catch let e where { Diag.log.error("sync failed id=\(String(id.prefix(6)), privacy: .public) error=\(String(describing: e), privacy: .public)"); return false }() {
         } catch SyncError.rollback {
             status = "Rollback detected"
+            state = .offline
+        } catch SyncError.wouldEmpty {
+            status = "Sync paused: would remove most items"
             state = .offline
         } catch SyncError.retired {
             status = "Old vault retired, rejoin from an active device"
@@ -396,9 +410,11 @@ final class Sync: ObservableObject {
     }
 
     /// Joins with the saved recovery code, then creates a new local master-password wrap.
-    static func join(code: String, recoveryCode: String, master: String, store: VaultStore, useBiometrics: Bool) async throws {
+    static func join(code: String, recoveryCode: String, master: String, store: VaultStore, useBiometrics: Bool,
+                     step: (String) -> Void = { _ in }) async throws {
         let id = code.lowercased().filter { $0.isHexDigit }
         guard id.count == 32 else { throw JoinError.badCode }
+        step("Finding your vault")
         var req = URLRequest(url: base.appendingPathComponent(id).appendingPathComponent("envelope"))
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let (d, resp) = try await URLSession.shared.data(for: req)
@@ -406,10 +422,16 @@ final class Sync: ObservableObject {
               let obj = try JSONSerialization.jsonObject(with: d) as? [String: String], let envB64 = obj["envelope"],
               let envData = Data(base64Encoded: envB64) else { throw JoinError.notFound }
         let recovery = try JSONDecoder.vault.decode(RecoveryEnvelope.self, from: envData)
+        step("Opening it with your recovery code")
         let k = try VaultCrypto.unwrap(recovery, recoveryCode: recoveryCode)
         guard vaultID(k) == id else { throw JoinError.badCode }
+        step("Downloading the sealed vault")
         guard let remote = try await getRemote(id: id, token: token(k)) else { throw JoinError.notFound }
-        let env = try VaultCrypto.makeEnvelope(vaultKey: k, master: master, recoveryCode: recoveryCode)
+        step("Stretching your new master password")
+        let env = try await Task.detached(priority: .userInitiated) {
+            try VaultCrypto.makeEnvelope(vaultKey: k, master: master, recoveryCode: recoveryCode)
+        }.value
+        step("Merging and saving")
         let payload = try checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
         try store.adopt(envelope: env, key: k, payload: payload, useBiometrics: useBiometrics,
                         checkpoint: checkpointData(id: id, version: remote.version, sealed: remote.payload))

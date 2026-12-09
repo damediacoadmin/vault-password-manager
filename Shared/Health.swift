@@ -43,13 +43,17 @@ struct HealthReport {
 /// only the first 5 characters of each password's SHA-1 fingerprint ever leave the device,
 /// and responses are padded so the server cannot tell which one matched.
 enum BreachCheck {
-    static func breachedIDs(_ items: [VaultItem]) async -> Set<UUID> {
+    /// `progress` gets (lookups done, lookups total) after each range lookup finishes.
+    static func breachedIDs(_ items: [VaultItem], progress: @escaping @MainActor (Int, Int) -> Void = { _, _ in }) async -> Set<UUID> {
         var byPrefix = [String: [(suffix: String, id: UUID)]]()
         for it in items where it.kind == .login && !it.password.isEmpty {
             let hex = Insecure.SHA1.hash(data: Data(it.password.utf8)).map { String(format: "%02X", $0) }.joined()
             byPrefix[String(hex.prefix(5)), default: []].append((String(hex.dropFirst(5)), it.id))
         }
         var hits = Set<UUID>()
+        let total = byPrefix.count
+        var done = 0
+        await progress(0, total)
         await withTaskGroup(of: Set<UUID>.self) { group in
             for (prefix, entries) in byPrefix {
                 group.addTask {
@@ -68,7 +72,7 @@ enum BreachCheck {
                     return found
                 }
             }
-            for await s in group { hits.formUnion(s) }
+            for await s in group { hits.formUnion(s); done += 1; await progress(done, total) }
         }
         return hits
     }

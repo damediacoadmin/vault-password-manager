@@ -31,15 +31,24 @@ struct RecoveryEnvelope: Codable {
 }
 
 enum VaultError: LocalizedError {
-    case wrongPassword, wrongRecoveryCode, noVault, corrupt, biometryUnavailable, cancelled, keychain(OSStatus)
+    case wrongPassword, wrongRecoveryCode, noVault, corrupt, biometryUnavailable, biometryNotNow, biometryFailed, cancelled, keychain(OSStatus)
+    case vaultExists
 
     var errorDescription: String? {
         switch self {
+        case .vaultExists: return "A vault is already saved on this device. Unlock it instead of creating a new one."
         case .wrongPassword: return "That master password is not right."
         case .wrongRecoveryCode: return "That recovery code is not right."
         case .noVault: return "No vault on this device yet."
         case .corrupt: return "The vault could not be read."
         case .biometryUnavailable: return "Face ID or Touch ID is not set up for Vault."
+        case .biometryNotNow:
+            #if os(macOS)
+            return "Touch ID can't be used right now, for example while the MacBook lid is closed. Unlock with your master password."
+            #else
+            return "Face ID or Touch ID can't be used right now. Unlock with your master password."
+            #endif
+        case .biometryFailed: return "Touch ID or Face ID could not open the vault. This happens after fingerprints or faces change. Unlock with your master password, then turn it off and on again in Settings."
         case .cancelled: return "Cancelled."
         case .keychain(let s): return "Keychain error \(s)."
         }
@@ -167,6 +176,9 @@ enum VaultCrypto {
         guard let handle = env.bioKey, let ephRaw = env.bioEphemeral, let wrap = env.bioWrap, SecureEnclave.isAvailable else {
             throw VaultError.biometryUnavailable
         }
+        // Say so plainly when the sensor can't be used (lid closed, no Touch ID keyboard), instead of
+        // failing silently. The key itself is untouched.
+        guard biometryAvailable else { throw VaultError.biometryNotNow }
         let ctx = LAContext()
         ctx.localizedReason = reason
         ctx.localizedFallbackTitle = ""
@@ -179,8 +191,21 @@ enum VaultCrypto {
         } catch let e as VaultError {
             throw e
         } catch {
-            throw VaultError.cancelled
+            // Only a real cancel stays quiet. Anything else (usually a key invalidated because the
+            // enrolled fingers or faces changed) is reported, so the user knows to re-enable it.
+            throw isCancel(error) ? VaultError.cancelled : VaultError.biometryFailed
         }
+    }
+
+    static func isCancel(_ error: Error) -> Bool {
+        let cancelCodes: Set<Int> = [LAError.userCancel.rawValue, LAError.appCancel.rawValue,
+                                     LAError.systemCancel.rawValue, LAError.userFallback.rawValue]
+        if let ck = error as? CryptoKitError, case .underlyingCoreCryptoError(let code) = ck {
+            return Int(code) == Int(errSecUserCanceled) || cancelCodes.contains(Int(code))
+        }
+        let ns = error as NSError
+        if ns.domain == LAErrorDomain { return cancelCodes.contains(ns.code) }
+        return ns.code == Int(errSecUserCanceled)
     }
 
     private static func bioKey(_ shared: SharedSecret, eph: Data, se: Data) -> SymmetricKey {
@@ -311,6 +336,15 @@ enum VaultKeychain {
         var slot = try activeSlot()
         slot.checkpoint = data
         try rawWrite("vaultActiveSlot", JSONEncoder().encode(slot))
+    }
+
+    enum Presence { case present, missing, unreadable }
+
+    /// Whether a vault is saved here. `.unreadable` means the Keychain refused to answer
+    /// (for example while the Mac's screen is locked); that must never be treated as "no vault".
+    static func vaultPresence() -> Presence {
+        do { return try read("envelope") == nil ? .missing : .present }
+        catch { return .unreadable }
     }
 
     static func eraseVault() {

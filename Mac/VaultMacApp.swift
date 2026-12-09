@@ -68,6 +68,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.store.lock() }
         }
+        // Re-check the Keychain once the Mac is usable again, in case it was unavailable earlier.
+        let recheck: (Notification) -> Void = { [weak self] _ in Task { @MainActor in self?.store.reloadState() } }
+        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: recheck)
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: recheck)
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: recheck)
     }
 
     func application(_ application: NSApplication, continue userActivity: NSUserActivity,

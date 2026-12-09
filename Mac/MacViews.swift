@@ -19,6 +19,8 @@ struct MacRoot: View {
 
 struct MacUnlock: View {
     @EnvironmentObject var store: VaultStore
+    @State private var askedThisVisit = false
+    static var launched = false
     @State private var master = ""
     @State private var error: String?
     @FocusState private var focus: Bool
@@ -27,8 +29,9 @@ struct MacUnlock: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack { Eyebrow("Vault"); Spacer(); Eyebrow("Locked") }
             Spacer()
+            DialMark().frame(width: 96, height: 96).padding(.bottom, 28)
             Text("Locked.").font(.plex(40, .semibold)).foregroundStyle(Ink.text)
-            Text("Your logins, cards and notes are sealed on this Mac.").font(.plex(16)).foregroundStyle(Ink.mid).padding(.top, 8)
+            Text("Logins, passkeys, cards and notes, sealed on this Mac.").font(.plex(16)).foregroundStyle(Ink.mid).padding(.top, 8)
             if let error { Text(error).font(.plex(14)).foregroundStyle(Ink.red).padding(.top, 12) }
             Spacer()
             if store.hasBiometrics {
@@ -52,7 +55,25 @@ struct MacUnlock: View {
         .padding(32)
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { focus = !store.hasBiometrics }
+        .onAppear {
+            focus = !store.hasBiometrics
+            // Only at launch. Locks that happen while you work (Lock button, a finished Claude or
+            // Chrome request) don't pop up Touch ID on their own.
+            if !MacUnlock.launched { MacUnlock.launched = true; autoBio() }
+        }
+        // Coming back to Vault while it's locked asks for Touch ID straight away, one prompt per visit.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in autoBio() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in askedThisVisit = false }
+    }
+
+    /// Asks for Touch ID on its own when Vault is in front, so unlocking is one step.
+    private func autoBio() {
+        guard !askedThisVisit, NSApp.isActive, store.state == .locked, store.hasBiometrics, VaultCrypto.biometryAvailable else { return }
+        askedThisVisit = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard store.state == .locked, NSApp.isActive else { return }
+            bio()
+        }
     }
 
     private func unlock() {
@@ -79,24 +100,25 @@ struct MacSetup: View {
             if let code {
                 Eyebrow("Recovery kit")
                 Text("Write this down.").font(.plex(32, .semibold)).foregroundStyle(Ink.text)
-                Text("If you forget your master password, this code is the only way back in. Keep it on paper. Vault will not show it again.")
+                Text("If you forget your master password, this code is the only way back in. Keep it on paper. Vault shows it once.")
                     .font(.plex(15)).foregroundStyle(Ink.mid)
                 Text(code).font(.mono(22, .medium)).tracking(3).foregroundStyle(Ink.amber).textSelection(.enabled)
                     .padding(20).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Ink.amberFill, in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.amber))
                 InkToggle(isOn: $saved, label: "I wrote it down")
-                Button("Open my vault") { store.finishSetup() }.buttonStyle(InkButtonStyle(kind: .primary)).disabled(!saved).opacity(saved ? 1 : 0.5)
+                Button("Open My Vault") { store.finishSetup() }.buttonStyle(InkButtonStyle(kind: .primary)).disabled(!saved).opacity(saved ? 1 : 0.5)
             } else {
-                Eyebrow("Vault · new")
-                Text("Create your vault.").font(.plex(32, .semibold)).foregroundStyle(Ink.text)
-                Text("Pick a master password only you know. Five random words works well. Nobody can reset it for you.")
+                HStack { Eyebrow("Vault · new"); Spacer(); Eyebrow("Open source · MIT") }
+                DialMark().frame(width: 72, height: 72).padding(.vertical, 8)
+                Text("Every password.\nOne combination.").font(.plex(32, .semibold)).foregroundStyle(Ink.text)
+                Text("Set a master password only you know. Four or five random words is strong and easy to type. Nobody can reset it, not even Vault.")
                     .font(.plex(15)).foregroundStyle(Ink.mid)
                 MacField(label: "Master password", text: $master, secure: true)
                 MacField(label: "Type it again", text: $confirm, secure: true)
                 if !master.isEmpty { Eyebrow("\(PasswordGenerator.strength(master).rawValue) · \(Int(PasswordGenerator.entropy(master))) bits · 12 characters minimum") }
                 if VaultCrypto.biometryAvailable { InkToggle(isOn: $useBio, label: "Unlock with Touch ID") }
                 if let error { Text(error).font(.plex(14)).foregroundStyle(Ink.red) }
-                Button("Create vault") {
+                Button("Create Vault") {
                     do { code = try store.create(master: master, useBiometrics: useBio); master = ""; confirm = "" }
                     catch { self.error = error.localizedDescription }
                 }

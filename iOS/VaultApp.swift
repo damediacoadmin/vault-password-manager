@@ -26,6 +26,13 @@ struct VaultApp: App {
         _sync = StateObject(wrappedValue: Sync(store: s))
     }
 
+    private var showCover: Bool {
+        #if DEBUG
+        if DemoSeed.noCover { return false }
+        #endif
+        return cover
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -33,9 +40,10 @@ struct VaultApp: App {
                 .environmentObject(sync)
                 .onChange(of: store.state) { _, s in if s == .unlocked { CredentialIdentities.sync(store.items); Task { await sync.syncNow() } } }
                 .tint(Ink.amber)
+                .toggleStyle(InkSwitchStyle())
                 .preferredColorScheme(.dark)
                 .receivesCredentialExchange()
-                .overlay { if cover { PrivacyCover() } }
+                .overlay { if showCover { PrivacyCover() } }
                 .onAppear {
                     #if DEBUG
                     DemoSeed.runIfRequested(store)

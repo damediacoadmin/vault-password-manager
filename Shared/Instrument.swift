@@ -164,14 +164,14 @@ struct InkButtonStyle: ButtonStyle {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity).frame(minHeight: max(height, 50))
-            .foregroundStyle(fg)
-            .background(bg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .foregroundStyle(isEnabled ? fg : Ink.muted)
+            .background(isEnabled ? bg : Ink.panelHi, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay {
                 if kind == .accentOutline {
                     RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Ink.amberLine, lineWidth: 1)
                 }
             }
-            .opacity(!isEnabled ? 0.35 : configuration.isPressed ? 0.7 : 1)
+            .opacity(isEnabled && configuration.isPressed ? 0.7 : 1)
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         #else
         configuration.label
@@ -257,6 +257,10 @@ struct DialMark: View {
     var unlit: Color = Ink.line
     var index: Color? = Ink.amber
     var showsCenter = true
+    /// Tick thickness as a share of the mark's size. Large hero dials read better a little lighter.
+    var weight: CGFloat = 0.045
+    /// How far in the index tick reaches (share of the inner radius): long on big marks so it reads as a pointer.
+    var indexReach: CGFloat = 0.66
 
     var body: some View {
         Canvas { ctx, size in
@@ -264,12 +268,12 @@ struct DialMark: View {
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
             let outer = side / 2
             let inner = outer * 0.74
-            let w = max(1.5, side * 0.045)
+            let w = max(1.5, side * weight)
             let litCount = Int((Double(ticks) * progress).rounded(.up))
             for i in 0..<ticks {
                 let a = Double(i) / Double(ticks) * 2 * .pi - .pi / 2
                 let isIndex = i == 0 && index != nil
-                let r0 = isIndex ? inner * 0.88 : inner
+                let r0 = isIndex ? inner * indexReach : inner
                 var p = Path()
                 p.move(to: CGPoint(x: c.x + cos(a) * r0, y: c.y + sin(a) * r0))
                 p.addLine(to: CGPoint(x: c.x + cos(a) * outer, y: c.y + sin(a) * outer))

@@ -18,8 +18,12 @@ final class VaultStore: ObservableObject {
 
     init() { reloadState() }
 
+    /// Only a definite "not found" from the Keychain means there is no vault. Any other answer
+    /// (such as a locked screen making the Keychain unavailable) keeps the vault locked, so the
+    /// app never shows first-run setup over a real vault.
     func reloadState() {
-        if (try? VaultKeychain.read("envelope")) == nil { state = .empty } else if key == nil { state = .locked }
+        guard key == nil else { return }
+        state = VaultKeychain.vaultPresence() == .missing ? .empty : .locked
     }
 
     var items: [VaultItem] { payload.items }
@@ -29,6 +33,8 @@ final class VaultStore: ObservableObject {
 
     /// Creates a brand new vault. Returns the recovery code to show the user once.
     func create(master: String, useBiometrics: Bool) throws -> String {
+        // Never write a new vault over an existing one, or over one the Keychain can't see right now.
+        guard VaultKeychain.vaultPresence() == .missing else { reloadState(); throw VaultError.vaultExists }
         let k = SymmetricKey(size: .bits256)
         let code = VaultCrypto.newRecoveryCode()
         var env = try VaultCrypto.makeEnvelope(vaultKey: k, master: master, recoveryCode: code)
@@ -39,6 +45,44 @@ final class VaultStore: ObservableObject {
         try VaultKeychain.write("envelope", JSONEncoder.vault.encode(env))
         try persist()
         return code   // state flips to .unlocked in finishSetup(), after the Recovery Kit is shown
+    }
+
+    /// The real stages of making a vault, reported as each one starts so setup can show the work.
+    enum CreateStep: Int, CaseIterable { case stretch, enclave, save }
+
+    /// Same as `create(master:useBiometrics:)`, with the slow password stretching moved off the main thread
+    /// so the screen can show each real step as it happens. No step is padded or delayed.
+    func create(master: String, useBiometrics: Bool, step: (CreateStep) -> Void) async throws -> String {
+        guard VaultKeychain.vaultPresence() == .missing else { reloadState(); throw VaultError.vaultExists }
+        let k = SymmetricKey(size: .bits256)
+        let code = VaultCrypto.newRecoveryCode()
+        step(.stretch)
+        var env = try await Task.detached(priority: .userInitiated) {
+            try VaultCrypto.makeEnvelope(vaultKey: k, master: master, recoveryCode: code)
+        }.value
+        if useBiometrics, VaultCrypto.biometryAvailable {
+            step(.enclave)
+            try VaultCrypto.addBiometrics(&env, vaultKey: k)
+        }
+        step(.save)
+        guard VaultKeychain.vaultPresence() == .missing else { reloadState(); throw VaultError.vaultExists }
+        key = k
+        envelope = env
+        payload = VaultPayload()
+        try VaultKeychain.write("envelope", JSONEncoder.vault.encode(env))
+        try persist()
+        return code
+    }
+
+    /// Master-password unlock with the password stretching off the main thread, so the lock screen
+    /// can show that work instead of freezing. Same lockout rules as `unlock(master:)`.
+    func unlockAsync(master: String) async throws {
+        try Lockout.check()
+        let env = try loadEnvelope()
+        do {
+            let k = try await Task.detached(priority: .userInitiated) { try VaultCrypto.unwrap(env, master: master) }.value
+            try finishUnlock(k); Lockout.reset()
+        } catch VaultError.wrongPassword { Lockout.fail(); throw VaultError.wrongPassword }
     }
 
     func finishSetup() { if key != nil { state = .unlocked } }
@@ -75,13 +119,16 @@ final class VaultStore: ObservableObject {
         payload = try VaultCrypto.openPayload(sealed, key: k)
         key = k
         state = .unlocked
+        let id = Sync.vaultID(k)
+        let pinned = (try? VaultKeychain.readCheckpoint()).flatMap { try? JSONDecoder().decode(SyncCheckpoint.self, from: $0) }
+        Diag.log.notice("unlock items=\(self.payload.items.count, privacy: .public) deleted=\(self.payload.deleted?.count ?? 0, privacy: .public) id=\(String(id.prefix(6)), privacy: .public) pinnedID=\(String((pinned?.id ?? "none").prefix(6)), privacy: .public) pinnedVersion=\(pinned?.version ?? -1, privacy: .public)")
     }
 
     func lock() {
         key = nil
         payload = VaultPayload()
         envelope = nil
-        state = (try? VaultKeychain.read("envelope")) == nil ? .empty : .locked
+        state = VaultKeychain.vaultPresence() == .missing ? .empty : .locked
     }
 
     // MARK: Settings

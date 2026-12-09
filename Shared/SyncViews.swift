@@ -62,7 +62,7 @@ struct SyncPanel: View {
             Panel {
                 VStack(spacing: 0) {
                     InkToggle(isOn: Binding(get: { sync.enabled }, set: { sync.setEnabled($0) }),
-                              label: "Sync with your other devices", detail: "Scrambled on this device first. The server only sees ciphertext.")
+                              label: "Sync with your other devices", detail: "Encrypted on this device first. The server can't read it.")
                         .padding(.horizontal, 16).padding(.vertical, 12)
                     if sync.enabled {
                         Hairline()
@@ -197,7 +197,7 @@ struct SyncSections: View {
         } header: {
             Text("Sync")
         } footer: {
-            Text("Scrambled on this device first. The server only sees ciphertext.")
+            Text("Encrypted on this device first. The server can't read it.")
         }
         if sync.enabled {
             Section("Connected Devices") {
@@ -346,6 +346,7 @@ struct JoinVaultView: View {
     @State private var working = false
     @State private var error: String?
     @State private var scanning = false
+    @State private var stepText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -363,7 +364,7 @@ struct JoinVaultView: View {
             if let error { Text(error).font(.plex(13)).foregroundStyle(Ink.red) }
             HStack(spacing: 8) {
                 Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary))
-                Button(working ? "Joining..." : "Join") { join() }.buttonStyle(InkButtonStyle(kind: .primary))
+                Button(working ? (stepText.isEmpty ? "Joining" : stepText) : "Join") { join() }.buttonStyle(InkButtonStyle(kind: .primary))
                     .disabled(working || master.isEmpty || recovery.isEmpty || code.filter(\.isHexDigit).count != 32)
             }
             Spacer(minLength: 0)
@@ -401,7 +402,7 @@ struct JoinVaultView: View {
         let pw = master, rc = recovery
         Task {
             do {
-                try await Sync.join(code: code, recoveryCode: rc, master: pw, store: store, useBiometrics: true)
+                try await Sync.join(code: code, recoveryCode: rc, master: pw, store: store, useBiometrics: true) { stepText = $0 }
                 sync?.setEnabled(true)
                 master = ""; recovery = ""
                 done()

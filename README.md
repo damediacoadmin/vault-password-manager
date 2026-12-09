@@ -1,8 +1,15 @@
 # Vault
 
-A zero-knowledge password manager for iPhone, Mac and Chrome. The apps are native SwiftUI; the Chrome extension is plain Manifest V3 JavaScript with no dependencies beyond a bundled QR library.
+**Every password. One combination.**
 
-Every item is encrypted on the device with AES-256-GCM. The vault key is wrapped by a Secure Enclave key that needs Face ID or Touch ID, by your master password (PBKDF2, 650,000 rounds), and by a one-time recovery code. Nothing readable ever leaves the device.
+A free, open-source password manager for iPhone, Mac and Chrome. Logins, passkeys, one-time codes and cards are encrypted on your device with AES-256-GCM, and only your master password or Face ID / Touch ID opens them. No account, no tracking, no subscription.
+
+- **Sealed on your device.** The vault key is wrapped by a Secure Enclave key, by your master password (PBKDF2, 650,000 rounds) and by a one-time recovery code. Nothing readable leaves the device.
+- **Fills where you sign in.** AutoFill on iPhone and Mac, a Chrome extension, passkeys and one-time codes.
+- **Moves in from Dashlane** and from any app that supports Apple's Credential Exchange.
+- **Read every line.** Native SwiftUI apps and a plain Manifest V3 extension with one bundled QR library, MIT licensed.
+
+> **Status:** Vault is used every day by its author, but it has not had an independent security audit yet. Read the [security model](#security-model) and decide for yourself.
 
 ## Features
 

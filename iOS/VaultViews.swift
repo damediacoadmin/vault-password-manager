@@ -25,7 +25,7 @@ struct MainTabs: View {
     private var tabs: some View {
         TabView(selection: $tab) {
             VaultHome(showHealth: { tab = 1 })
-                .tabItem { Label("Vault", systemImage: "lock.fill") }.tag(0)
+                .tabItem { Label("Vault", systemImage: "dial.medium") }.tag(0)
             HealthView().readableColumn()
                 .tabItem { Label("Health", systemImage: "checkmark.shield.fill") }.tag(1)
             GeneratorView().readableColumn()
@@ -62,49 +62,43 @@ private struct InkList: ViewModifier {
 }
 
 /// Letter tile for a login, or the item type's symbol for cards, IDs and notes.
-/// Each site gets one of a few deep, muted tones (same site, same tone) so the list is easier to scan.
 struct Monogram: View {
     let item: VaultItem
     var size: CGFloat = 36
     var attention = false
 
-    private static let tones: [Color] = [
-        Color(red: 0.22, green: 0.29, blue: 0.40), Color(red: 0.36, green: 0.25, blue: 0.17),
-        Color(red: 0.19, green: 0.33, blue: 0.28), Color(red: 0.34, green: 0.22, blue: 0.32),
-        Color(red: 0.29, green: 0.31, blue: 0.19), Color(red: 0.17, green: 0.31, blue: 0.37),
-        Color(red: 0.38, green: 0.22, blue: 0.22), Color(red: 0.26, green: 0.25, blue: 0.37)
-    ]
-    private var tint: Color {
-        guard item.kind == .login else { return Ink.panelHi }
-        let key = (item.primaryHost.map(Domain.base) ?? item.displayName).lowercased()
-        let h = key.unicodeScalars.reduce(UInt32(5381)) { ($0 &* 33) &+ $1.value }
-        return Self.tones[Int(h % UInt32(Self.tones.count))]
+    /// Tiles stay neutral: the FIX tag is the one signal that a login needs work.
+    private var letterTone: Color { Ink.text }
+    private var tickTone: Color { Ink.amber.opacity(0.45) }
+
+    /// "GP" for Google Personal, "G" for GitHub: two words give two letters.
+    private var initials: String {
+        let words = item.displayName.split(whereSeparator: { $0 == " " || $0 == "-" }).filter { $0.first?.isLetter == true || $0.first?.isNumber == true }
+        let letters = words.prefix(2).compactMap(\.first).map { String($0).uppercased() }.joined()
+        return letters.isEmpty ? String(item.displayName.prefix(1)).uppercased() : letters
     }
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).fill(tint)
+            // The site's own little dial: a ring of ticks in its tone, index tick lit.
+            Circle().fill(Ink.row)
             if item.kind == .login {
-                Text(String(item.displayName.prefix(1)).uppercased())
-                    .font(.system(size: size * 0.44, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Ink.text)
+                DialMark(progress: 0, unlit: Ink.line, index: tickTone, showsCenter: false, weight: 0.045, indexReach: 0.9)
+            }
+            if item.kind != .login {
+                DialMark(progress: 0, unlit: Ink.line, index: Ink.muted, showsCenter: false, weight: 0.045, indexReach: 0.9)
+            }
+            if item.kind == .login {
+                Text(initials)
+                    .font(.mono(size * (initials.count > 1 ? 0.3 : 0.4), .medium))
+                    .foregroundStyle(letterTone)
             } else {
                 Image(systemName: item.kind.symbol)
-                    .font(.system(size: size * 0.4, weight: .medium))
+                    .font(.system(size: size * 0.34, weight: .medium))
                     .foregroundStyle(Ink.mid)
             }
         }
         .frame(width: size, height: size)
-        .overlay(alignment: .topTrailing) {
-            if attention {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: max(12, size * 0.36), weight: .bold))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(Ink.bg, Ink.amber)
-                    .background(Circle().fill(Ink.row).padding(-1.5))
-                    .offset(x: size * 0.14, y: -size * 0.14)
-            }
-        }
         .accessibilityHidden(true)
     }
 }
@@ -120,21 +114,29 @@ struct ItemRow: View {
         HStack(spacing: 12) {
             Monogram(item: item, attention: attention)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.displayName).font(.body.weight(.medium)).foregroundStyle(Ink.text).lineLimit(1)
-                let line = [secondLine, item.hostHint ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                HStack(spacing: 6) {
+                    Text(item.displayName).font(.body.weight(.medium)).foregroundStyle(Ink.text).lineLimit(1)
+                    if attention { Tag(text: "FIX", solid: false).accessibilityHidden(true) }
+                }
+                // The subdomain only helps when the name came from the web address; a name you chose says enough.
+                let hint = item.title.isEmpty || item.title.contains(".") ? item.hostHint ?? "" : ""
+                let line = [secondLine, hint].filter { !$0.isEmpty }.joined(separator: " · ")
                 if !line.isEmpty {
                     Text(line).font(.subheadline).foregroundStyle(Ink.mid).lineLimit(1).truncationMode(.tail)
                 }
             }
             Spacer(minLength: 4)
-            Button { store.toggleFavorite(item.id) } label: {
-                Image(systemName: item.favorite ? "star.fill" : "star")
-                    .font(.body)
-                    .foregroundStyle(item.favorite ? Ink.amber : Ink.muted.opacity(0.4))
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            // Only favorites carry a star; adding one is a swipe, a long press or the star on the item itself.
+            if item.favorite {
+                Button { store.toggleFavorite(item.id) } label: {
+                    Image(systemName: "star.fill").font(.body).foregroundStyle(Ink.amber)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(item.displayName) from Favorites")
+            } else {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(item.favorite ? "Remove \(item.displayName) from Favorites" : "Add \(item.displayName) to Favorites")
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
@@ -272,7 +274,7 @@ struct VaultHome: View {
             .navigationTitle("Vault")
             .navigationBarTitleDisplayMode(.large)
             .modifier(Subtitle(text: subtitle))
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Sites, names, notes")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(store.items.count) item\(store.items.count == 1 ? "" : "s")")
             .toolbar {
                 // In the two-pane layout the side bar belongs to the item pane, so the list keeps
                 // Lock and Add along its own top edge.
@@ -291,9 +293,7 @@ struct VaultHome: View {
     }
 
     private var subtitle: String {
-        let n = store.items.count
-        let count = "\(n) item\(n == 1 ? "" : "s")"
-        return sync.enabled ? "\(count) · \(sync.summary)" : count
+        sync.enabled ? sync.summary : ""
     }
 
     private func list(selectable: Bool) -> some View {
@@ -306,10 +306,7 @@ struct VaultHome: View {
 
         return List {
             Section {
-                Picker("Show", selection: $filter) {
-                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                InkSegmented(selection: $filter, options: Filter.allCases) { $0.rawValue }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
             }
@@ -317,20 +314,17 @@ struct VaultHome: View {
                 Section {
                     Button(action: showHealth) {
                         HStack(spacing: 12) {
-                            Image(systemName: "exclamationmark.shield.fill")
-                                .font(.title3).foregroundStyle(Ink.amber).frame(width: 36)
+                            MiniDial(progress: Double(report.score) / 100, label: "\(report.toFix)", size: 34)
                             VStack(alignment: .leading, spacing: 2) {
-                                ViewThatFits(in: .horizontal) {
-                                    Text("\(report.toFix) password\(report.toFix == 1 ? "" : "s") to fix")
-                                    Text("\(report.toFix) to fix")
+                                Text(report.toFix == 1 ? "Login to fix" : "Logins to fix")
+                                    .lineLimit(1).font(.body.weight(.medium)).foregroundStyle(Ink.text)
+                                let parts = [report.breached.isEmpty ? nil : "\(report.breached.count) breached",
+                                             report.reusedCount == 0 ? nil : "\(report.reusedCount) reused",
+                                             report.weak.isEmpty ? nil : "\(report.weak.count) weak"].compactMap { $0 }.joined(separator: ", ")
+                                Text(parts).lineLimit(1).font(.subheadline).foregroundStyle(Ink.mid)
+                                if breaches.checkedAt == nil {
+                                    Text("Not yet checked for breaches").lineLimit(1).font(.footnote).foregroundStyle(Ink.muted)
                                 }
-                                .lineLimit(1)
-                                .font(.body.weight(.medium)).foregroundStyle(Ink.text)
-                                Text([report.breached.isEmpty ? nil : "\(report.breached.count) breached",
-                                      report.reusedCount == 0 ? nil : "\(report.reusedCount) reused",
-                                      report.weak.isEmpty ? nil : "\(report.weak.count) weak"]
-                                        .compactMap { $0 }.joined(separator: ", "))
-                                    .font(.subheadline).foregroundStyle(Ink.mid)
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
@@ -442,7 +436,7 @@ struct VaultHome: View {
 private struct Subtitle: ViewModifier {
     let text: String
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) { content.navigationSubtitle(text) } else { content }
+        if #available(iOS 26.0, *), !text.isEmpty { content.navigationSubtitle(text) } else { content }
     }
 }
 
@@ -523,7 +517,7 @@ struct ItemDetailView: View {
         List {
             Section {
                 HStack(spacing: 14) {
-                    Monogram(item: item, size: 56)
+                    Monogram(item: item, size: 48)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.displayName).font(.title2.weight(.bold)).foregroundStyle(Ink.text)
                             .lineLimit(2).accessibilityAddTraits(.isHeader)
@@ -587,7 +581,7 @@ struct ItemDetailView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(r.0).font(.footnote).foregroundStyle(Ink.muted)
                         Text(r.2 && !reveal ? String(repeating: "•", count: 12) : r.1)
-                            .font(r.2 ? .mono(17, relativeTo: .body) : .body)
+                            .font(r.2 && reveal ? .mono(17, relativeTo: .body) : r.2 ? .system(size: 17, weight: .black) : .body).tracking(r.2 && !reveal ? 1 : 0)
                             .foregroundStyle(Ink.text)
                             .textSelection(.enabled)
                             .accessibilityLabel(r.2 && !reveal ? "Hidden" : r.1)
@@ -621,18 +615,24 @@ struct ItemDetailView: View {
         let uses = store.items.filter { $0.kind == .login && $0.password == item.password }.count
         let old = item.passwordChanged < Date().addingTimeInterval(-2 * 365 * 86_400)
         return Section("Password Security") {
-            fact(s == .weak ? "exclamationmark.triangle.fill" : "lock.fill", s == .weak,
-                 s.rawValue.capitalized, "\(bits) bits")
-            fact(uses > 1 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill", uses > 1,
-                 uses > 1 ? "Reused" : "Unique", uses > 1 ? "on \(uses) sites" : "only here")
+            HStack(spacing: 12) {
+                MiniDial(progress: min(Double(bits) / 80, 1), tone: s == .weak ? Ink.red : Ink.amber, size: 22)
+                Text(s.rawValue.capitalized).foregroundStyle(s == .weak ? Ink.amber : Ink.text)
+                Spacer()
+                Text("\(bits) BITS").font(.mono(13, .medium, relativeTo: .footnote)).tracking(1).foregroundStyle(Ink.mid)
+            }
+            .listRowBackground(Ink.row)
+            .accessibilityElement(children: .combine)
+            fact(uses > 1 ? "exclamationmark.triangle" : "checkmark.circle", uses > 1,
+                 uses > 1 ? "Reused" : "Unique", uses > 1 ? "On \(uses) sites" : "Only here")
             fact(old ? "clock.badge.exclamationmark" : "clock", old,
-                 old ? "Older than 2 years" : "Changed", item.passwordChanged.formatted(.dateTime.month(.abbreviated).year()))
+                 old ? "Older than 2 years" : "Changed", item.passwordChanged.formatted(.relative(presentation: .named)).capitalizedFirst)
         }
     }
 
     private func fact(_ symbol: String, _ warn: Bool, _ title: String, _ value: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(warn ? Ink.amber : Ink.muted).frame(width: 22)
+            Image(systemName: symbol).font(.subheadline).foregroundStyle(warn ? Ink.amber : Ink.muted).frame(width: 22)
             Text(title).foregroundStyle(warn ? Ink.amber : Ink.text)
             Spacer()
             Text(value).foregroundStyle(Ink.muted)
@@ -669,7 +669,7 @@ struct CodeRow: View {
                             .contentTransition(reduceMotion ? .identity : .numericText())
                     }
                     Spacer(minLength: 4)
-                    Image(systemName: "doc.on.doc").foregroundStyle(Ink.amber).frame(width: 44, height: 44)
+                    Image(systemName: "doc.on.doc").foregroundStyle(Ink.mid).frame(width: 44, height: 44)
                 }
                 .contentShape(Rectangle())
             }
@@ -970,4 +970,8 @@ struct PageSheet: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) { content.presentationSizing(.page) } else { content }
     }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
