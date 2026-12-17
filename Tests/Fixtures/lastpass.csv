@@ -1,0 +1,3 @@
+url,username,password,totp,extra,name,grouping,fav
+https://shop.example.com,sam@example.com,shop-pass-3,,likes blue,Example Shop,Shopping,1
+http://sn,,,,Wifi password is in the drawer,Home wifi,Notes,0

@@ -6,11 +6,29 @@
 //   PUT  /vault-sync/link/:channel    -> one sealed hand-off from the iPhone to a browser being linked (max 4 KB, 10 min)
 //   GET  /vault-sync/link/:channel    -> returns that hand-off once, then deletes it (404 until it arrives)
 // The link hand-off is sealed to a key that only the waiting browser holds, so the server cannot read it.
+//
+// Limits (no paid products needed, all in Durable Objects):
+//   - per vault, after the password is checked: 120 requests a minute
+//   - per vault, everything without a valid password (the envelope, wrong passwords): 20 a minute,
+//     counted separately, so a flood of envelope reads cannot lock out the vault's own devices
+//   - per link channel: 120 requests a minute
+//   - per client IP (cf-connecting-ip): 30 new vaults an hour and 100 a day, 60 new link channels an hour
+//   - bodies: 6 MiB for a vault, 4 KB for a link hand-off
+// Link channels delete themselves 10 minutes after they are written (a Durable Object alarm).
 import { DurableObject } from "cloudflare:workers";
 
 interface Env { VAULTS: DurableObjectNamespace<VaultBox> }
 
-const MAX = 8 * 1024 * 1024;
+const MAX = 6 * 1024 * 1024;
+const LIMITS = {
+  authed: { n: 120, ms: 60_000 },      // per vault, valid password
+  anon: { n: 20, ms: 60_000 },         // per vault, envelope reads and wrong passwords
+  link: { n: 120, ms: 60_000 },        // per link channel
+  ipVaultHour: { n: 30, ms: 3_600_000 },
+  ipVaultDay: { n: 100, ms: 86_400_000 },
+  ipLinkHour: { n: 60, ms: 3_600_000 },
+};
+type Bucket = keyof typeof LIMITS;
 const headers = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers });
 
@@ -43,7 +61,7 @@ export default {
       const body = req.method === "PUT" ? await boundedBody(req, 4096) : "";
       if (body === null) return json({ error: "too large" }, 413);
       const box = env.VAULTS.get(env.VAULTS.idFromName("link:" + l[1]));
-      return box.link(req.method, body);
+      return box.link(req.method, body, clientIP(req));
     }
     const m = url.pathname.match(/^\/vault-sync\/v\/([a-f0-9]{32})(\/envelope)?$/);
     if (!m) return json({ error: "not found" }, 404);
@@ -53,9 +71,14 @@ export default {
       : req.method === "DELETE" ? await boundedBody(req, 128) : "";
     if (body === null) return json({ error: "too large" }, 413);
     const stub = env.VAULTS.get(env.VAULTS.idFromName(m[1]));
-    return stub.handle(req.method, !!m[2], req.headers.get("authorization") ?? "", body);
+    return stub.handle(req.method, !!m[2], req.headers.get("authorization") ?? "", body, clientIP(req));
   },
 };
+
+// Cloudflare sets this header on every request and overwrites any value the client sends.
+function clientIP(req: Request): string {
+  return req.headers.get("cf-connecting-ip") ?? "unknown";
+}
 
 async function sha256(s: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -84,11 +107,16 @@ export class VaultBox extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
   private ready = false;
 
+  private rateTable() {
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS rate (bucket TEXT NOT NULL, t INTEGER NOT NULL)`);
+  }
+
   private init() {
     if (this.ready) return;
+    this.rateTable();
+    this.sql.exec(`DROP TABLE IF EXISTS hits`);   // the old single counter, replaced by rate
     this.sql.exec(`CREATE TABLE IF NOT EXISTS box (k INTEGER PRIMARY KEY CHECK (k = 1), token_hash TEXT NOT NULL,
       version INTEGER NOT NULL, payload TEXT NOT NULL, envelope TEXT NOT NULL, updated INTEGER NOT NULL)`);
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS hits (t INTEGER NOT NULL)`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS retired (k INTEGER PRIMARY KEY CHECK (k = 1), at INTEGER NOT NULL)`);
     this.ready = true;
   }
@@ -98,21 +126,47 @@ export class VaultBox extends DurableObject<Env> {
     return r[0] as { token_hash: string; version: number; payload: string; envelope: string } | undefined;
   }
 
-  // Simple brake: at most 120 requests a minute per vault.
-  private limited(): boolean {
+  // Sliding-window counter. Returns true when the bucket is full; otherwise counts this request.
+  private limited(bucket: Bucket): boolean {
+    const { n: max, ms } = LIMITS[bucket];
     const now = Date.now();
-    this.sql.exec(`DELETE FROM hits WHERE t < ?`, now - 60_000);
-    const n = (this.sql.exec(`SELECT COUNT(*) AS n FROM hits`).one() as { n: number }).n;
-    if (n >= 120) return true;
-    this.sql.exec(`INSERT INTO hits (t) VALUES (?)`, now);
+    this.sql.exec(`DELETE FROM rate WHERE bucket = ? AND t < ?`, bucket, now - ms);
+    const n = (this.sql.exec(`SELECT COUNT(*) AS n FROM rate WHERE bucket = ?`, bucket).one() as { n: number }).n;
+    if (n >= max) return true;
+    this.sql.exec(`INSERT INTO rate (bucket, t) VALUES (?, ?)`, bucket, now);
     return false;
   }
 
+  // Per-client-IP budget, kept in a Durable Object of its own ("ip:<address>"). It deletes itself a
+  // day after its last use.
+  async allowIP(buckets: Bucket[]): Promise<boolean> {
+    this.rateTable();
+    await this.ctx.storage.put("role", "ip");
+    await this.ctx.storage.setAlarm(Date.now() + 86_400_000);
+    for (const b of buckets) {
+      const { n: max, ms } = LIMITS[b];
+      const n = (this.sql.exec(`SELECT COUNT(*) AS n FROM rate WHERE bucket = ? AND t >= ?`, b, Date.now() - ms).one() as { n: number }).n;
+      if (n >= max) return false;
+    }
+    for (const b of buckets) this.limited(b);
+    return true;
+  }
+
+  private ipAllows(ip: string, buckets: Bucket[]): Promise<boolean> {
+    return this.env.VAULTS.get(this.env.VAULTS.idFromName("ip:" + ip)).allowIP(buckets);
+  }
+
+  // Link channels and IP counters remove themselves. Vaults never get an alarm.
+  async alarm(): Promise<void> {
+    const role = await this.ctx.storage.get<string>("role");
+    if (role === "link" || role === "ip") await this.ctx.storage.deleteAll();
+  }
+
   // One-time hand-off box used to link a new browser. Written once, read once, gone after 10 minutes.
-  async link(method: string, body: string): Promise<Response> {
+  async link(method: string, body: string, ip: string): Promise<Response> {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS link (k INTEGER PRIMARY KEY CHECK (k = 1), body TEXT NOT NULL, expires INTEGER NOT NULL)`);
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS hits (t INTEGER NOT NULL)`);
-    if (this.limited()) return json({ error: "slow down" }, 429);
+    this.rateTable();
+    if (this.limited("link")) return json({ error: "slow down" }, 429);
     this.sql.exec(`DELETE FROM link WHERE expires < ?`, Date.now());
     if (method === "PUT") {
       let b: { pub?: unknown; box?: unknown };
@@ -120,7 +174,11 @@ export class VaultBox extends DurableObject<Env> {
       if (typeof b.pub !== "string" || typeof b.box !== "string") return json({ error: "bad body" }, 400);
       const taken = this.sql.exec(`SELECT k FROM link WHERE k = 1`).toArray().length > 0;
       if (taken) return json({ error: "already used" }, 409);
-      this.sql.exec(`INSERT INTO link (k, body, expires) VALUES (1, ?, ?)`, JSON.stringify({ pub: b.pub, box: b.box }), Date.now() + 10 * 60_000);
+      if (!(await this.ipAllows(ip, ["ipLinkHour"]))) return json({ error: "too many new links from this network" }, 429);
+      const expires = Date.now() + 10 * 60_000;
+      this.sql.exec(`INSERT INTO link (k, body, expires) VALUES (1, ?, ?)`, JSON.stringify({ pub: b.pub, box: b.box }), expires);
+      await this.ctx.storage.put("role", "link");
+      await this.ctx.storage.setAlarm(expires);
       return json({ ok: true });
     }
     if (method === "GET") {
@@ -132,10 +190,10 @@ export class VaultBox extends DurableObject<Env> {
     return json({ error: "method" }, 405);
   }
 
-  async handle(method: string, envelopeOnly: boolean, auth: string, body: string): Promise<Response> {
+  async handle(method: string, envelopeOnly: boolean, auth: string, body: string, ip: string): Promise<Response> {
     this.init();
-    if (this.limited()) return json({ error: "slow down" }, 429);
     if (this.sql.exec(`SELECT k FROM retired WHERE k = 1`).toArray().length) {
+      if (this.limited("anon")) return json({ error: "slow down" }, 429);
       this.sql.exec(`DELETE FROM box WHERE k = 1`);
       return json({ error: "retired" }, 410);
     }
@@ -145,13 +203,18 @@ export class VaultBox extends DurableObject<Env> {
       this.sql.exec(`UPDATE box SET envelope = ? WHERE k = 1`, published);
     }
     if (method === "GET" && envelopeOnly) {
+      if (this.limited("anon")) return json({ error: "slow down" }, 429);
       if (!row) return json({ error: "no vault" }, 404);
       return published ? json({ envelope: published }) : json({ error: "corrupt envelope" }, 500);
     }
 
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    if (token.length < 32) return json({ error: "unauthorized" }, 401);
-    const hash = await sha256(token);
+    const hash = token.length >= 32 ? await sha256(token) : "";
+    // Requests without the vault's password share the small "anon" budget; the vault's own devices
+    // get their own, larger one, so nobody else can use up theirs.
+    const authed = !!row && hash !== "" && sameHex(hash, row.token_hash);
+    if (this.limited(authed ? "authed" : "anon")) return json({ error: "slow down" }, 429);
+    if (!hash) return json({ error: "unauthorized" }, 401);
 
     if (method === "DELETE" && !envelopeOnly) {
       if (!row) return json({ error: "no vault" }, 404);
@@ -180,6 +243,7 @@ export class VaultBox extends DurableObject<Env> {
     if (!envelope) return json({ error: "bad envelope" }, 400);
 
     if (!row) {
+      if (!(await this.ipAllows(ip, ["ipVaultHour", "ipVaultDay"]))) return json({ error: "too many new vaults from this network" }, 429);
       this.sql.exec(`INSERT INTO box (k, token_hash, version, payload, envelope, updated) VALUES (1, ?, 1, ?, ?, ?)`, hash, b.payload, envelope, Date.now());
       return json({ version: 1 });
     }

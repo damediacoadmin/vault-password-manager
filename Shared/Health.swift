@@ -43,8 +43,25 @@ struct HealthReport {
 /// only the first 5 characters of each password's SHA-1 fingerprint ever leave the device,
 /// and responses are padded so the server cannot tell which one matched.
 enum BreachCheck {
-    /// `progress` gets (lookups done, lookups total) after each range lookup finishes.
-    static func breachedIDs(_ items: [VaultItem], progress: @escaping @MainActor (Int, Int) -> Void = { _, _ in }) async -> Set<UUID> {
+    /// A check that could not finish. Never reported as "no breaches".
+    struct Failure: LocalizedError {
+        var errorDescription: String? { "Could not check for breaches. Try again when you are online." }
+    }
+
+    /// Lets tests stand in for the network. Returns the response body for a range prefix, or throws.
+    nonisolated(unsafe) static var fetchRange: (String) async throws -> String = { prefix in
+        guard let url = URL(string: "https://api.pwnedpasswords.com/range/\(prefix)") else { throw Failure() }
+        var req = URLRequest(url: url)
+        req.setValue("true", forHTTPHeaderField: "Add-Padding")
+        req.setValue("Vault-password-manager", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, let body = String(data: data, encoding: .utf8) else { throw Failure() }
+        return body
+    }
+
+    /// `progress` gets (lookups done, lookups total) after each range lookup finishes. Throws `Failure`
+    /// if any lookup fails, so a partial or offline check is never shown as a clean result.
+    static func breachedIDs(_ items: [VaultItem], progress: @escaping @MainActor (Int, Int) -> Void = { _, _ in }) async throws -> Set<UUID> {
         var byPrefix = [String: [(suffix: String, id: UUID)]]()
         for it in items where it.kind == .login && !it.password.isEmpty {
             let hex = Insecure.SHA1.hash(data: Data(it.password.utf8)).map { String(format: "%02X", $0) }.joined()
@@ -54,15 +71,12 @@ enum BreachCheck {
         let total = byPrefix.count
         var done = 0
         await progress(0, total)
-        await withTaskGroup(of: Set<UUID>.self) { group in
+        var failed = false
+        let fetch = fetchRange
+        await withTaskGroup(of: Set<UUID>?.self) { group in
             for (prefix, entries) in byPrefix {
                 group.addTask {
-                    guard let url = URL(string: "https://api.pwnedpasswords.com/range/\(prefix)") else { return [] }
-                    var req = URLRequest(url: url)
-                    req.setValue("true", forHTTPHeaderField: "Add-Padding")
-                    req.setValue("Vault-password-manager", forHTTPHeaderField: "User-Agent")
-                    guard let (data, _) = try? await URLSession.shared.data(for: req),
-                          let body = String(data: data, encoding: .utf8) else { return [] }
+                    guard let body = try? await fetch(prefix) else { return nil }
                     var found = Set<UUID>()
                     for line in body.split(whereSeparator: \.isNewline) {
                         let parts = line.split(separator: ":")
@@ -72,8 +86,22 @@ enum BreachCheck {
                     return found
                 }
             }
-            for await s in group { hits.formUnion(s); done += 1; await progress(done, total) }
+            for await s in group {
+                guard let s else { failed = true; continue }
+                hits.formUnion(s); done += 1; await progress(done, total)
+            }
         }
+        if failed { throw Failure() }
         return hits
+    }
+}
+
+/// Whether the user chose to check passwords against the breach list. Nothing is sent until they turn it on.
+enum BreachSettings {
+    static let key = TestMode.isOn ? "testBreachChecks" : "breachChecks"
+    /// nil until the user decides.
+    static var choice: Bool? {
+        get { UserDefaults.standard.object(forKey: key) as? Bool }
+        set { if let newValue { UserDefaults.standard.set(newValue, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
     }
 }

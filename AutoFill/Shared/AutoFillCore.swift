@@ -1,4 +1,5 @@
 import AuthenticationServices
+import LocalAuthentication
 import SwiftUI
 
 @MainActor
@@ -54,7 +55,7 @@ final class AutoFillModel: ObservableObject {
     let store = VaultStore()
     // Passkeys
     struct PasskeySignIn { let rp: String; let clientDataHash: Data; let allowed: [Data] }
-    struct PasskeyCreate { let rp: String; let userName: String; let userHandle: Data; let clientDataHash: Data }
+    struct PasskeyCreate { let rp: String; let userName: String; let userHandle: Data; let clientDataHash: Data; var excluded: [Data] = [] }
     @Published var signIn: PasskeySignIn?
     var create: PasskeyCreate?
     var directCredentialID: Data?
@@ -102,8 +103,16 @@ final class AutoFillModel: ObservableObject {
         store.lock()
     }
 
+    /// Called when the site already has one of its excluded passkeys in Vault.
+    var failExcluded: () -> Void = {}
+
     private func completeCreate() {
         guard let c = create else { return }
+        if store.hasExcludedPasskey(rpID: c.rp, excluded: c.excluded) {
+            store.lock()
+            failExcluded()
+            return
+        }
         let pk = WebAuthn.newPasskey(rpID: c.rp, userName: c.userName, userHandle: c.userHandle)
         do {
             let att = try WebAuthn.attestationObject(for: pk)
@@ -142,7 +151,10 @@ final class AutoFillModel: ObservableObject {
     }
 
     func unlock(master: String) {
-        do { try store.unlock(master: master); didUnlock() } catch { self.error = error.localizedDescription }
+        // Password stretching runs off the main thread so the sheet stays responsive.
+        Task { @MainActor in
+            do { try await store.unlockAsync(master: master); didUnlock() } catch { self.error = error.localizedDescription }
+        }
     }
 
     private func didUnlock() {
@@ -173,6 +185,28 @@ final class AutoFillModel: ObservableObject {
         CredentialIdentities.sync(store.items)
         copyForConfirmBox = password
         pick(it)
+    }
+
+    /// A login found with "Search every login" is saved for a different site. Filling it there is how
+    /// phishing works, so it needs Face ID / Touch ID (or the master password) once more first.
+    @Published var confirmingOther: VaultItem?
+
+    func pickOther(_ item: VaultItem) {
+        guard store.hasBiometrics else { confirmingOther = item; return }
+        #if DEBUG
+        if TestMode.isOn { confirmingOther = item; return }   // no Face ID in tests: use the master password path
+        #endif
+        let ctx = LAContext()
+        ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                           localizedReason: "fill your \(item.displayName) login on \(host), a different site") { ok, _ in
+            Task { @MainActor in if ok { self.pick(item) } else { self.confirmingOther = item } }
+        }
+    }
+
+    func confirmOther(master: String) {
+        guard let item = confirmingOther else { return }
+        do { try store.verifyMaster(master); confirmingOther = nil; error = nil; pick(item) }
+        catch { self.error = error.localizedDescription }
     }
 
     func pick(_ item: VaultItem) {
@@ -212,7 +246,7 @@ struct AutoFillView: View {
                 SecureField("", text: $master, prompt: Text("Master password").foregroundStyle(Ink.muted))
                     .font(.plex(16)).foregroundStyle(Ink.text).textContentType(.password).textFieldStyle(.plain)
                     .padding(.horizontal, 16).frame(height: 52)
-                    .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+                    .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).controlBorder(6)
                     .onSubmit { model.unlock(master: master); master = "" }
                 Button("Unlock") { model.unlock(master: master); master = "" }
                     .buttonStyle(InkButtonStyle(kind: .primary)).disabled(master.isEmpty)
@@ -233,7 +267,9 @@ struct AutoFillView: View {
         }
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if creating {
+                if let other = model.confirmingOther {
+                    confirmOther(other)
+                } else if creating {
                     CreateLoginForm(model: model, siteName: model.appName ?? Self.siteName(model.host)) { creating = false }
                 } else {
                 Hairline().padding(.top, 8)
@@ -271,8 +307,8 @@ struct AutoFillView: View {
                 if !others.isEmpty {
                     Eyebrow("Saved for other sites", color: Ink.amber).padding(.top, 16).padding(.bottom, 8)
                     Hairline()
-                    ForEach(others) { row($0, primary: false); Hairline() }
-                    Text("Check the address bar before filling one of these.").font(.plex(13)).foregroundStyle(Ink.muted).padding(.top, 8)
+                    ForEach(others) { row($0, primary: false, other: true); Hairline() }
+                    Text("Check the address bar before filling one of these. Vault asks for \(VaultCrypto.biometryName()) or your master password first.").font(.plex(13)).foregroundStyle(Ink.muted).padding(.top, 8)
                 }
                 }
             }
@@ -290,11 +326,28 @@ struct AutoFillView: View {
                 .font(.plex(16)).foregroundStyle(Ink.text).autocorrectionDisabled().textFieldStyle(.plain)
         }
         .padding(.horizontal, 14).frame(height: 48)
-        .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+        .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).controlBorder(6)
     }
 
-    private func row(_ it: VaultItem, primary: Bool) -> some View {
-        Button { model.pick(it) } label: {
+    private func confirmOther(_ it: VaultItem) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Different site").font(.plex(24, .semibold)).foregroundStyle(Ink.text).padding(.top, 16)
+            Text("\(it.displayName) is saved for \(it.primaryHost ?? "another site"), not \(model.host). Enter your master password to fill it here.")
+                .font(.plex(15)).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
+            SecureField("", text: $master, prompt: Text("Master password").foregroundStyle(Ink.muted))
+                .font(.plex(16)).foregroundStyle(Ink.text).textContentType(.password).textFieldStyle(.plain)
+                .padding(.horizontal, 16).frame(height: 52)
+                .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).controlBorder(6)
+                .onSubmit { model.confirmOther(master: master); master = "" }
+            Button("Fill on \(model.host)") { model.confirmOther(master: master); master = "" }
+                .buttonStyle(InkButtonStyle(kind: .primary)).disabled(master.isEmpty)
+            Button("Back") { model.confirmingOther = nil; model.error = nil }.buttonStyle(InkButtonStyle(kind: .secondary))
+            if let e = model.error { Text(e).font(.plex(14)).foregroundStyle(Ink.red) }
+        }
+    }
+
+    private func row(_ it: VaultItem, primary: Bool, other: Bool = false) -> some View {
+        Button { if other { model.pickOther(it) } else { model.pick(it) } } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(it.username.isEmpty ? it.title : it.username).font(.plex(17, .medium)).foregroundStyle(Ink.text).lineLimit(1)
@@ -368,7 +421,7 @@ struct CreateLoginForm: View {
                 Text(password).font(.mono(17, .medium)).foregroundStyle(Ink.amber).lineLimit(2).minimumScaleFactor(0.7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14).background(Ink.panel, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+                    .controlBorder(6)
                 Button("New one") { password = PasswordGenerator.make(options) }.buttonStyle(InkButtonStyle(kind: .secondary, height: 40))
                 GeneratorControls(options: $options).padding(.top, 4)
                     .onChange(of: options) { _, o in password = PasswordGenerator.make(o) }
@@ -396,7 +449,7 @@ struct CreateLoginForm: View {
                 .textInputAutocapitalization(.never)
                 #endif
                 .padding(.horizontal, 14).frame(height: 48)
-                .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+                .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).controlBorder(6)
         }
     }
 }

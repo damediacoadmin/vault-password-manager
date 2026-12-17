@@ -115,22 +115,46 @@ Prefer Chrome to use the Mac app instead? Choose Use Vault on this Mac. Keep the
 `manifest.json` so the extension ID matches the one in `Browser/main.swift` and `Mac/BrowserBroker.swift`.
 If you remove or replace it, put your new extension ID in both files.
 
-## 8. Move in from Dashlane
+## 8. Move in from another app
 
-On dashlane.com, open Settings, then Export data, then Export to CSV. In Vault on the Mac,
-open Settings and choose the exported .zip. Two-factor accounts from apps like Authy move one at a time:
-turn 2FA off and on again on each site and scan the new QR code into the login in Vault.
+Export from your old app, then in Vault choose **Import Passwords** (on the empty home screen or in
+Settings on iPhone, or Settings on the Mac) and pick the file. Vault reads:
 
-## 9. Optional: let Claude look up a login
+- Dashlane: Settings, Export data, Export to CSV (the .zip), or the older JSON export
+- 1Password: File, Export, CSV
+- Bitwarden: Tools, Export vault, as CSV or as JSON (not the encrypted JSON)
+- LastPass: Advanced options, Export, CSV
+- Chrome: Password Manager, Settings, Download file
+- Apple Passwords: File, Export All Passwords
+
+The review shows what is new, what is updated and what is skipped as already in Vault. Nothing is
+overwritten: a login that has a different password in the file comes in as its own item. Delete the
+export file afterwards, since it holds your passwords unprotected.
+
+Google Authenticator: on iPhone, choose **Scan Authenticator Export** in Settings and scan the QR code
+from Authenticator's Transfer accounts screen. Two-factor accounts from apps like Authy, which have no
+export, move one at a time: turn 2FA off and on again on each site and scan the new QR code into the login.
+
+## 9. Optional: let Claude fill a login
 
 ```
 claude mcp add -s user vault -- /Applications/Vault.app/Contents/MacOS/vault-mcp
 ```
 
-Each request shows a card on the Mac and needs Touch ID.
+It is off until you turn it on in Vault's Claude access settings on the Mac. Claude asks Vault to fill a
+login into the open Chrome tab and never sees the password. Each request shows a card on the Mac and
+needs Touch ID. Letting Claude read a password as text is a separate switch, also off.
 
 ## Good to know
 
-- There is no password reset. Keep the recovery code on paper.
+- There is no password reset without the recovery code. Keep it on paper. If you forget the master
+  password, unlock with the recovery code; Vault then asks for a new master password and gives you a
+  new recovery code.
+- Make an encrypted backup from Settings, Backup and Export. It opens only with your master password
+  or recovery code.
+- Deleted items stay in the Trash for 30 days on all your devices.
 - Vault has not had an independent security audit yet.
-- Run the tests with `xcodebuild test -scheme Vault -destination 'platform=iOS Simulator,name=<simulator>'`.
+- Run every test with `scripts/test-all.sh` (test mode only, never your real vault). It needs the
+  `local.yml` from step 2. Set `CFT` and `PLAYWRIGHT_MODULES` to include the Chrome tests.
+- Release the Mac app with `scripts/release-mac.sh --notarize <profile>` after
+  `xcrun notarytool store-credentials <profile>`.

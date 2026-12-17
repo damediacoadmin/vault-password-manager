@@ -30,9 +30,10 @@ function toast(text) {
   let t = $(".toast"); if (!t) { t = h("div", { class: "toast", role: "status" }); document.body.append(t); }
   t.textContent = text; t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 1600);
 }
-// Copied secrets are wiped from the clipboard after 60 seconds if nothing else replaced them.
+// Copied secrets are wiped from the clipboard after 60 seconds, even once the popup has closed:
+// the background worker sets an alarm and empties the clipboard from a hidden offscreen page.
 async function copySecret(value, label) {
   await navigator.clipboard.writeText(value);
   toast(`${label} copied`);
-  setTimeout(async () => { try { if ((await navigator.clipboard.readText()) === value) await navigator.clipboard.writeText(""); } catch {} }, 60000);
+  send({ type: "clipboard-copied" });
 }

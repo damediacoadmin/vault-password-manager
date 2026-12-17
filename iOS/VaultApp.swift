@@ -15,7 +15,8 @@ struct VaultApp: App {
     @StateObject private var store: VaultStore
     @StateObject private var sync: Sync
     @Environment(\.scenePhase) private var phase
-    @State private var backgroundedAt: Date?
+    @State private var backgroundedAt: Double?      // boot clock, so changing the time does not matter
+    @State private var lockTask: UIBackgroundTaskIdentifier = .invalid
     @State private var cover = false
 
     init() {
@@ -59,22 +60,50 @@ struct VaultApp: App {
         .onChange(of: phase) { _, new in
             switch new {
             case .background:
-                backgroundedAt = Date()
                 cover = true
+                backgroundedAt = BootClock.seconds()
+                lockWhileAway()
             case .inactive:
                 cover = true
             case .active:
+                // Lock first, while the privacy cover still hides everything, then uncover.
+                lockIfAwayTooLong()
+                backgroundedAt = nil
+                endLockTask()
+                store.reloadState()
                 cover = false
                 KeyboardSwipe.shared.installOnAllWindows()
-                if let t = backgroundedAt, store.state == .unlocked,
-                   Date().timeIntervalSince(t) >= Double(VaultStore.autoLockSeconds) {
-                    store.lock()
-                }
-                backgroundedAt = nil
-                store.reloadState()
             @unknown default: break
             }
         }
+    }
+
+    private func lockIfAwayTooLong() {
+        if let t = backgroundedAt, store.state == .unlocked, BootClock.seconds() - t >= Double(VaultStore.autoLockSeconds) {
+            store.lock()
+        }
+    }
+
+    /// Locks in the background once the auto-lock time is up, without waiting for Vault to be opened
+    /// again: right away for "Right away", otherwise while iOS still lets Vault run, and in any case
+    /// the moment iOS wakes Vault for anything after that.
+    private func lockWhileAway() {
+        let limit = Double(VaultStore.autoLockSeconds)
+        guard limit > 0 else { store.lock(); return }
+        endLockTask()
+        lockTask = UIApplication.shared.beginBackgroundTask(withName: "Vault auto-lock") { endLockTask() }
+        let started = backgroundedAt
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + limit) {
+            guard backgroundedAt != nil, backgroundedAt == started else { return }
+            lockIfAwayTooLong()
+            endLockTask()
+        }
+    }
+
+    private func endLockTask() {
+        guard lockTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(lockTask)
+        lockTask = .invalid
     }
 }
 
@@ -125,7 +154,7 @@ struct InkSearch: View {
         }
         .padding(.horizontal, 14).frame(height: 48)
         .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+        .controlBorder(6)
     }
 }
 

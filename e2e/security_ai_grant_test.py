@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Two independent signed MCP helpers against the Debug throwaway test vault."""
+"""Two independent signed MCP helpers against the Debug throwaway test vault.
+
+A "skip the card" grant covers one site and one helper process only. No Chrome runs here, so an
+approved fill ends with "Chrome is not connected": reaching that answer without a new approval
+means a grant was used, while "The owner said no" means Vault asked again."""
 import json
 import os
 import pathlib
@@ -11,7 +15,7 @@ root = pathlib.Path(__file__).resolve().parent.parent
 products = root / "build/security-audit-dd/Build/Products/Debug/Vault.app/Contents/MacOS"
 app, helper = products / "Vault", products / "vault-mcp"
 sock = pathlib.Path.home() / "Library/Application Support/Vault/Test/ai.sock"
-env = dict(os.environ, VAULT_TEST_MODE="1", VAULT_TEST_APPROVE="1", VAULT_TEST_AI_ANSWER="window-once")
+env = dict(os.environ, VAULT_TEST_MODE="1", VAULT_TEST_APPROVE="1", VAULT_TEST_AI_ANSWER="window-once", VAULT_TEST_AI_ENABLED="1")
 
 if sock.exists():
     try:
@@ -31,7 +35,7 @@ def agent(name):
         p.stdin.flush()
         return json.loads(p.stdout.readline())
     call("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": name}})
-    return p, lambda: call("tools/call", {"name": "get_login", "arguments": {"site": "example.test", "reason": "test"}})["result"]
+    return p, lambda site="example.test": call("tools/call", {"name": "fill_login", "arguments": {"site": site, "reason": "test"}})["result"]
 
 p = subprocess.Popen([str(app)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
@@ -53,18 +57,21 @@ try:
     trusted, trusted_call = agent("Trusted AI")
     impostor, impostor_call = agent("Trusted AI")
     try:
+        text = lambda r: r["content"][0]["text"]
         first = trusted_call()
         second = impostor_call()
         third = trusted_call()
-        print("first helper:", "shared" if not first["isError"] else "denied")
-        print("independent helper with same claimed name:", "shared" if not second["isError"] else "denied")
-        print("first helper again:", "shared" if not third["isError"] else "denied")
-        for result in (first, second, third):
-            if result["isError"]:
-                print("denial:", result["content"][0]["text"])
-        assert not first["isError"]
-        assert second["isError"], "a new helper reused another process's 15-minute grant"
-        assert not third["isError"]
+        other_site = trusted_call("other.test")
+        for name, result in (("first helper", first), ("independent helper with same claimed name", second),
+                             ("first helper again", third), ("first helper, other site", other_site)):
+            print(name + ":", text(result))
+        for result in (first, second, third, other_site):
+            assert "quartz" not in text(result) and "harbor" not in text(result) and "Password" not in text(result)
+        assert "Chrome" in text(first), "the first approved fill did not reach the Chrome step"
+        assert "said no" in text(second), "a new helper reused another process's grant"
+        assert "Chrome" in text(third), "the same helper did not get its own grant"
+        assert "said no" in text(other_site), "a grant for one site covered another site"
+        print("PASS grant is scoped to one helper and one site")
     finally:
         trusted.kill(); impostor.kill()
 finally:

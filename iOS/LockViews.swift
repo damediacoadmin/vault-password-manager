@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @EnvironmentObject var store: VaultStore
@@ -7,7 +8,8 @@ struct RootView: View {
             switch store.state {
             case .empty: SetupView()
             case .locked: UnlockView()
-            case .unlocked: MainTabs()
+            case .unlocked:
+                if store.needsNewMaster { RecoveryResetView() } else { MainTabs() }
             }
         }
         .background(Ink.bg.ignoresSafeArea())
@@ -45,6 +47,7 @@ struct GateField: View {
             .foregroundStyle(Ink.text)
             .padding(.horizontal, 16).frame(minHeight: 52)
             .background(Ink.row, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .controlBorder(14)
     }
 }
 
@@ -130,7 +133,7 @@ struct UnlockView: View {
                 code = ""
             }
             Button("Cancel", role: .cancel) { code = "" }
-        } message: { Text("Enter the code from your Recovery Kit, then set a new master password in Settings.") }
+        } message: { Text("Enter the code from your Recovery Kit. Next you will set a new master password and get a new recovery code.") }
     }
 
     private var lockText: String {
@@ -236,6 +239,7 @@ struct SetupView: View {
                 .buttonStyle(InkButtonStyle(kind: .primary)).padding(.top, 18)
             Button("Already use Vault? Add this iPhone") { joining = true }
                 .font(.subheadline).foregroundStyle(Ink.amber).frame(minHeight: 44).padding(.top, 6)
+            RestoreOnSetupButton()
         }
         .sheet(isPresented: $joining) { JoinVaultView(sync: nil) { joining = false } }
     }
@@ -276,6 +280,11 @@ struct SetupView: View {
             }
             .padding(.top, 22)
             strengthLine.padding(.top, 8)
+            if master.count >= 12 && bits < 60 && !(focus && short) {
+                Text("Longer is stronger. Another random word helps more than symbols.")
+                    .font(.footnote).foregroundStyle(Ink.mid).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+            }
             if VaultCrypto.biometryAvailable {
                 InkToggle(isOn: $useBio, label: "Unlock with \(VaultCrypto.biometryName())")
                     .padding(.horizontal, 16).frame(minHeight: 52)
@@ -487,14 +496,78 @@ struct SpecPlate: View {
     }
 }
 
+/// Required after unlocking with the recovery code: a new master password, then a new recovery code.
+/// The vault stays closed until both are done.
+struct RecoveryResetView: View {
+    @EnvironmentObject var store: VaultStore
+    @State private var master = ""
+    @State private var confirm = ""
+    @State private var working = false
+    @State private var error: String?
+    @State private var newCode: String?
+
+    private var valid: Bool { master.count >= 12 && master == confirm }
+
+    var body: some View {
+        if let newCode {
+            RecoveryKitView(code: newCode, step: "STEP 2 OF 2", title: "Save your new recovery code",
+                            detail: "Your old recovery code no longer opens this vault. Keep this one on paper. Vault shows it once.") {
+                store.finishRecovery()
+            }
+        } else {
+            GateLayout {
+                SpecBar(left: "VAULT", right: "STEP 1 OF 2")
+                Text("Set a new master password").font(.title.weight(.bold)).foregroundStyle(Ink.text)
+                    .multilineTextAlignment(.center).padding(.top, 24)
+                Text("You opened your vault with the recovery code. Choose a new master password to finish. At least 12 characters; five random words works well.")
+                    .font(.subheadline).foregroundStyle(Ink.mid).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                VStack(spacing: 12) {
+                    GateField(prompt: "New master password", text: $master, content: .newPassword).disabled(working)
+                    GateField(prompt: "Type it again", text: $confirm, content: .newPassword).disabled(working)
+                    if !confirm.isEmpty && master != confirm {
+                        Text("The two passwords don't match yet.").font(.footnote).foregroundStyle(Ink.muted)
+                    }
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle.fill").font(.subheadline).foregroundStyle(Ink.red)
+                    }
+                }
+                .padding(.top, 24)
+                Spacer(minLength: 24)
+                Button(working ? "Stretching your new password" : "Continue", action: save)
+                    .buttonStyle(InkButtonStyle(kind: .primary)).disabled(!valid || working)
+                Button("Lock Vault") { store.lock() }
+                    .font(.subheadline).foregroundStyle(Ink.amber).frame(minHeight: 44).disabled(working)
+            }
+            .dismissesKeyboard()
+        }
+    }
+
+    private func save() {
+        guard valid, !working else { return }
+        working = true; error = nil
+        let pw = master
+        Task {
+            do { newCode = try await store.resetMasterAfterRecovery(new: pw); master = ""; confirm = "" }
+            catch { self.error = error.localizedDescription }
+            working = false
+        }
+    }
+}
+
 struct RecoveryKitView: View {
     let code: String
+    var step = "STEP 3 OF 3"
+    var title = "Save your recovery code"
+    var detail = "The only way back in if you forget your master password. Keep it on paper. Vault shows it once."
     var done: () -> Void
     @State private var saved = false
+    @State private var warned = false
+    @State private var sharing = false
 
     var body: some View {
         GateLayout {
-            SpecBar(left: "VAULT", right: "STEP 3 OF 3")
+            SpecBar(left: "VAULT", right: step)
             HeroDial(short: true) {
                 ZStack {
                     DialMark(lit: Ink.amber, index: nil, showsCenter: false, weight: 0.04)
@@ -502,8 +575,8 @@ struct RecoveryKitView: View {
                 }
                 .accessibilityLabel("Vault sealed")
             }
-            Text("Save your recovery code").font(.title.weight(.bold)).foregroundStyle(Ink.text).padding(.top, 16)
-            Text("The only way back in if you forget your master password. Keep it on paper. Vault shows it once.")
+            Text(title).font(.title.weight(.bold)).foregroundStyle(Ink.text).padding(.top, 16)
+            Text(detail)
                 .font(.subheadline).foregroundStyle(Ink.mid).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
@@ -522,10 +595,19 @@ struct RecoveryKitView: View {
             .textSelection(.enabled)
             .accessibilityLabel("Recovery code \(code)")
             .padding(.top, 20)
-            ShareLink(item: "Vault Recovery Kit\n\nRecovery code: \(code)\n\nKeep this on paper, offline.") {
-                Label("Print or save a copy", systemImage: "printer")
+            if warned {
+                // A warning step first: anyone who gets this code can open the vault.
+                VStack(spacing: 8) {
+                    Text("Print it, or save it to Files on this iPhone. Do not send it by message or email, and do not put it in notes or a shared folder. Anyone with this code can open your vault.")
+                        .font(.footnote).foregroundStyle(Ink.amber).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    Button { sharing = true } label: { Label("Print or Save to Files", systemImage: "printer") }
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Ink.amber).frame(minHeight: 44)
+                }
+                .padding(.top, 4)
+            } else {
+                Button { warned = true } label: { Label("Print or save a copy", systemImage: "printer") }
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Ink.amber).frame(minHeight: 44).padding(.top, 4)
             }
-            .font(.subheadline.weight(.medium)).foregroundStyle(Ink.amber).frame(minHeight: 44).padding(.top, 4)
             Spacer(minLength: 12)
             InkToggle(isOn: $saved, label: "I wrote it down")
                 .padding(.horizontal, 16).frame(minHeight: 52)
@@ -534,5 +616,22 @@ struct RecoveryKitView: View {
                 .buttonStyle(InkButtonStyle(kind: .primary)).disabled(!saved).padding(.top, 12)
         }
         .dismissesKeyboard()
+        .sheet(isPresented: $sharing) {
+            RecoveryKitShare(text: "Vault Recovery Kit\n\nRecovery code: \(code)\n\nKeep this on paper, offline.")
+                .presentationDetents([.medium, .large])
+        }
     }
+}
+
+/// The system share sheet for the Recovery Kit, without Messages, Mail, Copy and posting services.
+struct RecoveryKitShare: UIViewControllerRepresentable {
+    let text: String
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let vc = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        vc.excludedActivityTypes = [.message, .mail, .copyToPasteboard, .postToFacebook, .postToTwitter, .postToWeibo,
+                                    .postToTencentWeibo, .postToFlickr, .postToVimeo, .assignToContact, .addToReadingList,
+                                    .collaborationCopyLink, .collaborationInviteWithLink, .sharePlay, .airDrop]
+        return vc
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }

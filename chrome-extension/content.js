@@ -45,9 +45,26 @@
     return OTP_RE.test(hints(el)) && max <= 10;
   }
 
-  function scopeOf(el) { return el.form || el.closest("form,[role=form],[role=dialog]") || document; }
+  // Login boxes can sit inside open shadow roots (web components). Closed ones stay out of reach.
+  function allInputs(root) {
+    const out = [...root.querySelectorAll("input")];
+    for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...allInputs(el.shadowRoot));
+    return out;
+  }
+  // The element an event really started on, inside open shadow roots too.
+  const origin = (e) => (e.composedPath?.()[0] instanceof Element ? e.composedPath()[0] : e.target);
+  function deepActive() {
+    let a = document.activeElement;
+    while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
 
-  function passwordsIn(scope) { return [...scope.querySelectorAll("input")].filter((i) => isPassword(i) && visible(i)); }
+  function scopeOf(el) {
+    const root = el.getRootNode?.();
+    return el.form || el.closest("form,[role=form],[role=dialog]") || (root instanceof ShadowRoot ? root : document);
+  }
+
+  function passwordsIn(scope) { return allInputs(scope).filter((i) => isPassword(i) && visible(i)); }
 
   function isNewPassword(el) {
     if (!isPassword(el)) return false;
@@ -71,7 +88,7 @@
     if (USER_RE.test(hints(el))) return true;
     // The text box right before a password box is the username.
     const scope = scopeOf(el);
-    const inputs = [...scope.querySelectorAll("input")].filter(visible);
+    const inputs = allInputs(scope).filter(visible);
     const i = inputs.indexOf(el);
     return i >= 0 && inputs.slice(i + 1, i + 3).some(isPassword);
   }
@@ -85,7 +102,7 @@
   }
 
   function usernameFor(scope, near) {
-    const inputs = [...scope.querySelectorAll("input")].filter((i) => visible(i) && isUsername(i));
+    const inputs = allInputs(scope).filter((i) => visible(i) && isUsername(i));
     if (!near) return inputs[0] || null;
     const before = inputs.filter((i) => near.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING);
     return before[before.length - 1] || inputs[0] || null;
@@ -112,7 +129,7 @@
 
   function fillCode(code, near) {
     const scope = near ? scopeOf(near) : document;
-    const boxes = [...scope.querySelectorAll("input")].filter((i) => visible(i) && (isOTP(i) || (isTextual(i) && i.maxLength === 1)));
+    const boxes = allInputs(scope).filter((i) => visible(i) && (isOTP(i) || (isTextual(i) && i.maxLength === 1)));
     const singles = boxes.filter((b) => b.maxLength === 1);
     if (singles.length >= code.length) { [...code].forEach((ch, i) => setValue(singles[i], ch)); return true; }
     const target = near && isOTP(near) ? near : boxes.find(isOTP);
@@ -121,7 +138,7 @@
   }
 
   function fill({ username, password, code, only }) {
-    const field = active && active.isConnected ? active : document.activeElement;
+    const field = active && active.isConnected ? active : deepActive();
     const scope = field instanceof HTMLElement ? scopeOf(field) : document;
     if (only === "code") { if (code) fillCode(code, field); closeMenu(); return; }
     const pws = passwordsIn(scope).length ? passwordsIn(scope) : passwordsIn(document);
@@ -132,11 +149,12 @@
     if (only !== "username" && password && pwTarget) setValue(pwTarget, password);
     if (code) setTimeout(() => fillCode(code), 50);
     closeMenu();
+    return { user: !!(username && userEl), password: !!(password && pwTarget) };
   }
 
   function fillGenerated(password) {
     lastGenerated = password;
-    const field = active && active.isConnected ? active : document.activeElement;
+    const field = active && active.isConnected ? active : deepActive();
     const scope = field instanceof HTMLElement ? scopeOf(field) : document;
     let targets = passwordsIn(scope).filter(isNewPassword);
     if (!targets.length) targets = passwordsIn(scope);
@@ -203,7 +221,7 @@
     closeMenu();
     const r = await chrome.runtime.sendMessage({ type: "open-menu", mode }).catch(() => null);
     if (!r?.ok) return;
-    if (!forced && (document.activeElement !== el || el.value !== startValue)) return;   // you already moved on or typed
+    if (!forced && (deepActive() !== el || el.value !== startValue)) return;   // you already moved on or typed
     const frame = document.createElement("iframe");
     frame.src = `${EXT}menu.html#${r.token}`;
     frame.setAttribute("allowtransparency", "true");
@@ -238,7 +256,7 @@
   // ---------- events ----------
 
   document.addEventListener("focusin", (e) => {
-    const el = e.target;
+    const el = origin(e);
     if (!(el instanceof HTMLInputElement) || !modeOf(el)) return;
     active = el;
     showButton(el);
@@ -247,20 +265,21 @@
   }, true);
 
   // Typing in the box, or moving to another part of the page, puts the menu away.
-  document.addEventListener("input", (e) => { if (menu && e.isTrusted && e.target === active) closeMenu(); }, true);
+  document.addEventListener("input", (e) => { if (menu && e.isTrusted && origin(e) === active) closeMenu(); }, true);
   document.addEventListener("focusout", (e) => {
-    if (menu && e.target === active && e.relatedTarget instanceof Element && e.relatedTarget !== menu.frame) closeMenu();
+    if (menu && origin(e) === active && e.relatedTarget instanceof Element && e.relatedTarget !== menu.frame) closeMenu();
   }, true);
 
   document.addEventListener("mousedown", (e) => {
     if (!menu) return;
-    if (e.target === menu.frame || e.target === active || e.target === button?.host) return;
+    if (e.target === menu.frame || origin(e) === active || e.target === button?.host) return;
     closeMenu();
   }, true);
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu) { if (active) dismissed.add(active); closeMenu(); }
-    if (e.key === "Enter" && e.target instanceof HTMLInputElement && (isPassword(e.target) || isUsername(e.target))) capture(scopeOf(e.target), e.target);
+    const t = origin(e);
+    if (e.key === "Enter" && t instanceof HTMLInputElement && (isPassword(t) || isUsername(t))) capture(scopeOf(t), t);
   }, true);
 
   addEventListener("scroll", place, { passive: true, capture: true });
@@ -291,11 +310,12 @@
 
   document.addEventListener("submit", (e) => { if (e.target instanceof HTMLFormElement) capture(e.target); }, true);
   document.addEventListener("click", (e) => {
-    const b = e.target instanceof Element && e.target.closest("button,input[type=submit],input[type=button],[role=button],a");
+    const o = origin(e);
+    const b = o instanceof Element && o.closest("button,input[type=submit],input[type=button],[role=button],a");
     if (!b) return;
     const text = (b.textContent || b.value || b.getAttribute("aria-label") || "").trim();
-    const scope = b.form || b.closest("form,[role=form],[role=dialog]") || document;
-    const hasLogin = passwordsIn(scope).some((p) => p.value) || [...scope.querySelectorAll("input")].some((i) => visible(i) && isUsername(i) && i.value);
+    const scope = scopeOf(b);
+    const hasLogin = passwordsIn(scope).some((p) => p.value) || allInputs(scope).some((i) => visible(i) && isUsername(i) && i.value);
     if (hasLogin && (b.type === "submit" || /sign|log|continue|next|create|register|join|submit|save|start|verify|update|change/i.test(text))) capture(scope, b);
   }, true);
 
@@ -326,9 +346,9 @@
 
   // ---------- messages from the extension ----------
 
-  chrome.runtime.onMessage.addListener((msg, sender) => {
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (msg.type === "vault-fill") fill(msg);
+    if (msg.type === "vault-fill") reply(fill(msg));
     if (msg.type === "vault-generated") fillGenerated(msg.password);
     if (msg.type === "vault-menu-close") closeMenu();
     if (msg.type === "vault-offer") showSaveBar();
@@ -338,7 +358,7 @@
   if (isTop) chrome.runtime.sendMessage({ type: "offer-pending" }).then((r) => { if (r?.ok) showSaveBar(); }).catch(() => {});
 
   // A login box that already has focus when the page loads.
-  if (document.activeElement instanceof HTMLInputElement && modeOf(document.activeElement)) {
-    active = document.activeElement; showButton(active); openMenu(active, false);
+  if (deepActive() instanceof HTMLInputElement && modeOf(deepActive())) {
+    active = deepActive(); showButton(active); openMenu(active, false);
   }
 })();

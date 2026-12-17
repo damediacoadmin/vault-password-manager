@@ -59,7 +59,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
             return
         }
-        model.create = .init(rp: id.relyingPartyIdentifier, userName: id.userName, userHandle: id.userHandle, clientDataHash: r.clientDataHash)
+        var create = AutoFillModel.PasskeyCreate(rp: id.relyingPartyIdentifier, userName: id.userName, userHandle: id.userHandle, clientDataHash: r.clientDataHash)
+        if #available(iOS 18.0, macOS 15.0, *) { create.excluded = r.excludedCredentials?.map(\.credentialID) ?? [] }
+        model.create = create
+        model.failExcluded = { [weak self] in
+            // The site already has a passkey from Vault for this account: tell it so instead of making another.
+            let code: Int
+            if #available(iOS 18.0, macOS 15.0, *) { code = ASExtensionError.matchedExcludedCredential.rawValue } else { code = ASExtensionError.failed.rawValue }
+            self?.extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: code))
+        }
         model.start()
     }
 

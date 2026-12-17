@@ -1,0 +1,125 @@
+# Builds and tests Vault on every push and pull request. Uses no secrets: nothing is signed with a
+# real certificate, nothing is uploaded, and sync goes only to a local worker on the runner.
+#
+# Not run here, with the reason:
+# - End-to-end tests that drive the Debug Mac app (ai_agent, mac_clipboard, security_ai_grant,
+#   security_socket_dos, security_delete_copy, security_link_roundtrip, security_native_join,
+#   security_rollback, security_rotation, chrome_mac, ai_fill_chrome, chrome_iphone_link): the Mac
+#   app keeps its test vault in the shared Keychain group, which needs a Developer ID or Apple
+#   Development signature from the owner's team. Run them locally with scripts/test-all.sh.
+# - chrome_clipboard: needs Chrome for Testing with a visible window.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  worker:
+    name: Sync worker type check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+        working-directory: sync-worker
+      - run: npx --no-install tsc -p .
+        working-directory: sync-worker
+
+  e2e-node:
+    name: Node end-to-end tests (local worker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Start the local sync worker
+        working-directory: sync-worker
+        run: |
+          npx --yes wrangler dev --local --port 8787 --persist-to "$RUNNER_TEMP/wrangler" > "$RUNNER_TEMP/wrangler.log" 2>&1 &
+          for i in $(seq 1 90); do curl -s -o /dev/null http://127.0.0.1:8787/ && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/wrangler.log"; exit 1
+      - name: Run the tests that need only Node and the worker
+        env:
+          VAULT_TEST_SYNC_URL: http://127.0.0.1:8787/vault-sync/v/
+        run: |
+          set -e
+          for t in security_chrome_fields security_chrome_master_tries security_chrome_rollback \
+                   security_chrome_site security_chrome_trash security_domain security_idle_lock \
+                   security_otp_tenant security_envelope security_link_hijack \
+                   security_worker_limits security_worker_size; do
+            echo "== $t"
+            node "e2e/${t}_test.mjs"
+          done
+      - name: Worker log
+        if: failure()
+        run: cat "$RUNNER_TEMP/wrangler.log"
+
+  ios-unit:
+    name: iOS unit tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Newest Xcode on the runner
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Tools
+        run: brew install xcodegen
+      - name: Project without a signing team
+        # local.yml normally holds the owner's team and sync URL; CI signs to run locally only.
+        run: |
+          sed -e 's/YOURTEAMID//' -e 's#https://your-domain.example/vault-sync/v/##' local.example.yml > local.yml
+          xcodegen generate
+      - name: Start the local sync worker
+        working-directory: sync-worker
+        run: |
+          npx --yes wrangler dev --local --port 8787 --persist-to "$RUNNER_TEMP/wrangler" > "$RUNNER_TEMP/wrangler.log" 2>&1 &
+          for i in $(seq 1 90); do curl -s -o /dev/null http://127.0.0.1:8787/ && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/wrangler.log"; exit 1
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          ids = [x["udid"] for rt, devs in sorted(d.items(), reverse=True) if "iOS" in rt for x in devs if x["name"].startswith("iPhone")]
+          print(ids[0] if ids else "")')
+          test -n "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Unit tests (test mode, ad hoc signed for the simulator)
+        env:
+          TEST_RUNNER_VAULT_TEST_MODE: "1"
+          TEST_RUNNER_VAULT_TEST_SYNC_URL: http://127.0.0.1:8787/vault-sync/v/
+        run: |
+          xcodebuild test -project Vault.xcodeproj -scheme Vault \
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath build/ci-dd \
+            DEVELOPMENT_TEAM= CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual PROVISIONING_PROFILE_SPECIFIER=
+
+  mac-build:
+    name: Mac app build (unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest Xcode on the runner
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+      - run: brew install xcodegen
+      - run: |
+          sed -e 's/YOURTEAMID//' -e 's#https://your-domain.example/vault-sync/v/##' local.example.yml > local.yml
+          xcodegen generate
+      - run: |
+          xcodebuild -project Vault.xcodeproj -scheme VaultMac -configuration Debug -derivedDataPath build/ci-dd build \
+            CODE_SIGNING_ALLOWED=NO

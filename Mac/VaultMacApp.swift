@@ -25,7 +25,13 @@ struct VaultMacApp: App {
             CommandGroup(after: .appInfo) {
                 Button("Lock Vault") { delegate.store.lock() }.keyboardShortcut("l", modifiers: [.command, .shift])
             }
+            CommandGroup(after: .windowArrangement) { GeneratorMenuButton() }
         }
+
+        Window("Password Generator", id: "generator") {
+            MacGeneratorWindow()
+        }
+        .windowResizability(.contentSize)
 
         MenuBarExtra(isInserted: .constant(!TestMode.isOn)) {
             MenuBarContent().environmentObject(delegate.store).environmentObject(delegate.ai)
@@ -49,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         TestSeed.run(store)
         #endif
         store.onChange = { CredentialIdentities.sync($0.items) }
+        Clipboard.watch()   // clears what the AutoFill extension copies, too
+        ai.browser = browser
         ai.start()
         browser.start()
         _ = sync
@@ -58,7 +66,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self, self.store.state == .unlocked else { return }
                 let limit = MacLock.seconds
-                guard limit > 0 else { return }
                 let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
                 if idle > Double(limit) { self.store.lock() }
             }
@@ -69,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in self?.store.lock() }
         }
         // Re-check the Keychain once the Mac is usable again, in case it was unavailable earlier.
-        let recheck: (Notification) -> Void = { [weak self] _ in Task { @MainActor in self?.store.reloadState() } }
+        let recheck: @Sendable (Notification) -> Void = { [weak self] _ in Task { @MainActor in self?.store.reloadState() } }
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: recheck)
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: recheck)
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: recheck)
@@ -86,11 +93,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) { ai.stop(); browser.stop(); store.lock() }
 }
 
-/// Mac auto-lock setting, separate from the iPhone's. 0 = only on sleep or screen lock.
+/// Mac auto-lock setting, separate from the iPhone's. At most 8 hours: the old "Never" (0) and
+/// anything longer read as 8 hours. Vault also always locks on sleep and screen lock.
 enum MacLock {
+    static let longest = AutoLockLimit.macLongest
     static var seconds: Int {
-        get { UserDefaults.standard.object(forKey: "macAutoLockSeconds") as? Int ?? 900 }
-        set { UserDefaults.standard.set(newValue, forKey: "macAutoLockSeconds") }
+        get { AutoLockLimit.mac(UserDefaults.standard.object(forKey: "macAutoLockSeconds") as? Int) }
+        set { UserDefaults.standard.set(AutoLockLimit.mac(newValue), forKey: "macAutoLockSeconds") }
     }
 }
 
@@ -100,21 +109,6 @@ enum Fonts {
             if let url = Bundle.main.url(forResource: name, withExtension: "ttf") {
                 CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
             }
-        }
-    }
-}
-
-enum Clipboard {
-    private static var lastChange = 0
-    /// Copies, then clears the clipboard after 60 seconds if nothing else was copied since.
-    static func copy(_ s: String) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(s, forType: .string)
-        pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        lastChange = pb.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-            if NSPasteboard.general.changeCount == lastChange { NSPasteboard.general.clearContents() }
         }
     }
 }

@@ -242,14 +242,14 @@ async function fill(l, master) {
   if (r.ok) return window.close();
   if (r.code === "confirm") return confirmMaster(l, (m) => fill(l, m));
   if (master) main();
-  toast(r.code === "denied" ? "Touch ID not confirmed" : r.error || "Could not fill");
+  toast(r.error || "Could not fill");
 }
 
 async function copyField(l, field, master) {
   const r = await send({ type: "copy-secret", id: l.id, field, master });
   if (r.code === "confirm") return confirmMaster(l, (m) => copyField(l, field, m));
   if (master) main();
-  if (!r.ok) return toast(r.code === "denied" ? "Touch ID not confirmed" : r.error || "Could not copy");
+  if (!r.ok) return toast(r.error || "Could not copy");
   await copySecret(r.value || "", field === "username" ? "Username" : "Password");
 }
 

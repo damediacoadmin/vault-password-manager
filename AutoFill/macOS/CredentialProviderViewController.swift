@@ -13,12 +13,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             self?.extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue))
         }
         model.finish = { [weak self] item in
-            if let p = self?.model.copyForConfirmBox {
-                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(p, forType: .string)
-            } else if let t = TOTP(item.otp) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(t.code(), forType: .string)
-            }
+            // Concealed, this Mac only, cleared after 60 seconds (by the Vault app once this extension quits).
+            if let p = self?.model.copyForConfirmBox { Clipboard.copy(p) }
+            else if let t = TOTP(item.otp) { Clipboard.copy(t.code()) }
             self?.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: item.username, password: item.password))
         }
         model.finishAssertion = { [weak self] c in self?.extensionContext.completeAssertionRequest(using: c) }
@@ -55,7 +52,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
             return
         }
-        model.create = .init(rp: id.relyingPartyIdentifier, userName: id.userName, userHandle: id.userHandle, clientDataHash: r.clientDataHash)
+        var create = AutoFillModel.PasskeyCreate(rp: id.relyingPartyIdentifier, userName: id.userName, userHandle: id.userHandle, clientDataHash: r.clientDataHash)
+        if #available(iOS 18.0, macOS 15.0, *) { create.excluded = r.excludedCredentials?.map(\.credentialID) ?? [] }
+        model.create = create
+        model.failExcluded = { [weak self] in
+            // The site already has a passkey from Vault for this account: tell it so instead of making another.
+            let code: Int
+            if #available(iOS 18.0, macOS 15.0, *) { code = ASExtensionError.matchedExcludedCredential.rawValue } else { code = ASExtensionError.failed.rawValue }
+            self?.extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: code))
+        }
         model.start()
     }
 

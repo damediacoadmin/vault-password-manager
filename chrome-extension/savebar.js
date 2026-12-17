@@ -19,7 +19,10 @@
   $("#save").onclick = async () => {
     $("#save").disabled = true;
     const r = await send({ type: "offer-answer", answer: "save", title: $("#name").value.trim(), username: upd ? undefined : $("#user").value.trim() });
-    if (r && !r.ok) { $("#save").disabled = false; $("#title").textContent = r.error || "Could not save. Is Vault unlocked?"; }
+    if (r && !r.ok) {
+      $("#save").disabled = false; $("#save").textContent = "Try again";
+      $("#title").textContent = r.error || "Could not save. Is Vault unlocked?";
+    }
   };
   $("#later").onclick = () => send({ type: "offer-answer", answer: "later" });
   $("#never").onclick = () => send({ type: "offer-answer", answer: "never" });

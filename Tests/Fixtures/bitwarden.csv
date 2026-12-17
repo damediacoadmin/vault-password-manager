@@ -1,0 +1,4 @@
+folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+Work,1,login,Example Git,,"Recovery email: backup@example.com
+PIN: 1234",0,"https://git.example.com,https://example.com",sam,git-pass-1,JBSWY3DPEHPK3PXP
+,,note,Door code,4321 then enter,,0,,,,

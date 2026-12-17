@@ -17,7 +17,7 @@ struct Envelope: Codable {
     var bioWrap: Data?              // vault key sealed with ECDH(Secure Enclave key)
 }
 
-/// The only key wrap that sync may publish. Its recovery code has about 145 bits of entropy.
+/// The only key wrap that sync may publish. Its recovery code has about 148 bits of entropy.
 struct RecoveryEnvelope: Codable {
     var version: Int
     var salt: Data
@@ -32,10 +32,14 @@ struct RecoveryEnvelope: Codable {
 
 enum VaultError: LocalizedError {
     case wrongPassword, wrongRecoveryCode, noVault, corrupt, biometryUnavailable, biometryNotNow, biometryFailed, cancelled, keychain(OSStatus)
-    case vaultExists
+    case vaultExists, changedElsewhere, writeConflict, keyDerivation(Int32), lockoutUnavailable
 
     var errorDescription: String? {
         switch self {
+        case .keyDerivation(let s): return "Vault could not process the password (error \(s)). Nothing was changed."
+        case .lockoutUnavailable: return "Vault could not check its count of wrong tries, so it will not try a password right now. Try again in a moment."
+        case .changedElsewhere: return "Your vault was changed on this device by another part of Vault. Lock and unlock to continue."
+        case .writeConflict: return "Vault could not save because it kept changing at the same moment. Try again."
         case .vaultExists: return "A vault is already saved on this device. Unlock it instead of creating a new one."
         case .wrongPassword: return "That master password is not right."
         case .wrongRecoveryCode: return "That recovery code is not right."
@@ -65,17 +69,21 @@ enum VaultCrypto {
         return d
     }
 
-    static func pbkdf2(_ password: String, salt: Data, iterations: Int) -> SymmetricKey {
+    /// Throws instead of ever returning a key when CommonCrypto reports a failure (a failed call
+    /// would otherwise leave an all-zero key that anyone could reproduce).
+    static func pbkdf2(_ password: String, salt: Data, iterations: Int) throws -> SymmetricKey {
+        guard iterations > 0, iterations <= Int(UInt32.max), !salt.isEmpty else { throw VaultError.keyDerivation(Int32(kCCParamError)) }
         let pw = Array(password.precomposedStringWithCanonicalMapping.utf8)
         var out = [UInt8](repeating: 0, count: 32)
-        salt.withUnsafeBytes { s in
-            _ = CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),
-                                     pw.map { Int8(bitPattern: $0) }, pw.count,
-                                     s.bindMemory(to: UInt8.self).baseAddress, salt.count,
-                                     CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(iterations),
-                                     &out, out.count)
+        defer { _ = out.withUnsafeMutableBytes { memset_s($0.baseAddress, 32, 0, 32) } }
+        let status = salt.withUnsafeBytes { s in
+            CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),
+                                 pw.map { Int8(bitPattern: $0) }, pw.count,
+                                 s.bindMemory(to: UInt8.self).baseAddress, salt.count,
+                                 CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(iterations),
+                                 &out, out.count)
         }
-        defer { out.withUnsafeMutableBytes { memset_s($0.baseAddress, 32, 0, 32) } }
+        guard status == kCCSuccess else { throw VaultError.keyDerivation(status) }
         return SymmetricKey(data: out)
     }
 
@@ -85,11 +93,19 @@ enum VaultCrypto {
                                       salt: salt, info: Data("vault-recovery-v1".utf8), outputByteCount: 32)
     }
 
-    /// 30 characters from a 32-letter alphabet without look-alikes = 150 bits.
+    /// Recovery-code symbols: 31 letters and digits, without look-alikes (I, L, O, 0, 1).
+    static let recoveryAlphabet = Array("ABCDEFGHJKMNPQRSTUVWXYZ23456789")
+
+    /// 30 symbols from the 31-symbol alphabet, about 148 bits, in six groups of five. Each symbol is
+    /// drawn by rejection sampling (random bytes of 248 or more are thrown away), so every symbol is
+    /// exactly equally likely; a plain `% 31` would favour the first few.
     static func newRecoveryCode() -> String {
-        let alphabet = Array("ABCDEFGHJKMNPQRSTUVWXYZ23456789")
-        let bytes = randomBytes(30)
-        let chars = bytes.map { alphabet[Int($0) % alphabet.count] }
+        let n = recoveryAlphabet.count
+        let limit = 256 - 256 % n
+        var chars: [Character] = []
+        while chars.count < 30 {
+            for b in randomBytes(32) where Int(b) < limit && chars.count < 30 { chars.append(recoveryAlphabet[Int(b) % n]) }
+        }
         return stride(from: 0, to: 30, by: 5).map { String(chars[$0..<$0 + 5]) }.joined(separator: "-")
     }
 
@@ -112,7 +128,8 @@ enum VaultCrypto {
     }
 
     static func unwrap(_ env: Envelope, master: String) throws -> SymmetricKey {
-        do { return SymmetricKey(data: try open(env.passwordWrap, key: pbkdf2(master, salt: env.salt, iterations: env.iterations), context: "pw")) }
+        let derived = try pbkdf2(master, salt: env.salt, iterations: env.iterations)
+        do { return SymmetricKey(data: try open(env.passwordWrap, key: derived, context: "pw")) }
         catch { throw VaultError.wrongPassword }
     }
 
@@ -290,14 +307,17 @@ enum VaultKeychain {
     }
 
     static func write(_ account: String, _ data: Data) throws {
+        // The sealed vault is written only through `writeVault`, which checks its revision tag.
+        precondition(account != "vault", "Write the sealed vault with writeVault(_:expected:newTag:slot:)")
         let mapped = (account == "vault" || account == "envelope") ? slotted(account, index: try activeSlot().index) : account
         try rawWrite(mapped, data)
     }
 
-    private static func rawWrite(_ account: String, _ data: Data) throws {
+    private static func rawWrite(_ account: String, _ data: Data, generic: Data? = nil) throws {
         let q = base(account)
-        let attrs: [String: Any] = [kSecValueData as String: data,
+        var attrs: [String: Any] = [kSecValueData as String: data,
                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        if let generic { attrs[kSecAttrGeneric as String] = generic }
         var s = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
         if s == errSecItemNotFound {
             var add = q
@@ -318,17 +338,78 @@ enum VaultKeychain {
 
     /// Write both pieces to the inactive slot, then switch one Keychain pointer. A crash leaves
     /// either the complete old vault or the complete new one active, never a mixed pair.
-    static func rotateVault(envelope: Data, sealed: Data, checkpoint: Data?) throws {
+    static func rotateVault(envelope: Data, sealed: Data, checkpoint: Data?, tag: Data) throws {
         let old = try activeSlot()
         let next = 1 - old.index
         try rawWrite(slotted("envelope", index: next), envelope)
-        try rawWrite(slotted("vault", index: next), sealed)
+        try rawWrite(slotted("vault", index: next), sealed, generic: tag)
         guard try rawRead(slotted("envelope", index: next)) == envelope,
               try rawRead(slotted("vault", index: next)) == sealed else { throw VaultError.corrupt }
         try rawWrite("vaultActiveSlot", JSONEncoder().encode(VaultSlot(index: next, checkpoint: checkpoint)))
         rawDelete(slotted("envelope", index: old.index))
         rawDelete(slotted("vault", index: old.index))
     }
+
+    // MARK: Shared-vault revisions
+
+    /// The sealed vault together with its revision tag. Every process (app, AutoFill, helper) that writes
+    /// the vault stamps a new tag on the Keychain item itself, so blob and tag can never disagree.
+    struct StoredVault {
+        var sealed: Data
+        var tag: Data?
+        var slot: Int
+    }
+
+    static func readVault() throws -> StoredVault? {
+        let slot = try activeSlot().index
+        var q = base(slotted("vault", index: slot))
+        q[kSecReturnData as String] = true
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        let s = SecItemCopyMatching(q as CFDictionary, &out)
+        if s == errSecItemNotFound { return nil }
+        guard s == errSecSuccess, let dict = out as? [String: Any], let data = dict[kSecValueData as String] as? Data
+        else { throw VaultError.keychain(s) }
+        return StoredVault(sealed: data, tag: dict[kSecAttrGeneric as String] as? Data, slot: slot)
+    }
+
+    enum WriteResult { case written, conflict }
+
+    /// Compare-and-swap write of the sealed vault. The Keychain applies the update only if the item still
+    /// carries `expected` (the tag this process last read), so a write from another process in between is
+    /// detected instead of silently overwritten. `expected == nil` means "no tagged vault yet": it adds the
+    /// item, or replaces a vault written by an older version that had no tag.
+    static func writeVault(_ sealed: Data, expected: Data?, newTag: Data, slot: Int) throws -> WriteResult {
+        guard try activeSlot().index == slot else { return .conflict }
+        let account = slotted("vault", index: slot)
+        let attrs: [String: Any] = [kSecValueData as String: sealed,
+                                    kSecAttrGeneric as String: newTag,
+                                    kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        var s: OSStatus
+        if let expected {
+            var q = base(account)
+            q[kSecAttrGeneric as String] = expected
+            s = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+            if s == errSecItemNotFound { return .conflict }
+        } else {
+            switch try readVault() {
+            case .some(let current) where current.tag != nil || current.slot != slot: return .conflict
+            case .some:
+                s = SecItemUpdate(base(account) as CFDictionary, attrs as CFDictionary)
+            case .none:
+                var add = base(account)
+                attrs.forEach { add[$0.key] = $0.value }
+                s = SecItemAdd(add as CFDictionary, nil)
+                if s == errSecDuplicateItem { return .conflict }
+            }
+        }
+        guard s == errSecSuccess else { throw VaultError.keychain(s) }
+        // A rotation (new key) that switched slots meanwhile makes this write stale: report it.
+        return try activeSlot().index == slot ? .written : .conflict
+    }
+
+    static func activeSlotIndex() throws -> Int { try activeSlot().index }
 
     static func readCheckpoint() throws -> Data? { try activeSlot().checkpoint }
 

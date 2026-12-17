@@ -135,6 +135,50 @@
 4. Commission an independent review of browser UI isolation, native bridge identity checks, and release signatures.
 5. Test disaster recovery and export with a throwaway vault, including offline copies and a lost recovery code, then document when stored passwords must be changed.
 
+## Follow-up, December 2026
+
+A second review (16 December 2026) led to the changes on the `audit-fixes` branch. As before, every
+check used synthetic test vaults, Debug builds with `VAULT_TEST_MODE=1`, the iOS 27.0 simulator and a
+local worker on `127.0.0.1:8787`. Nothing was deployed, installed or uploaded.
+
+- **Backup and export.** Settings has an encrypted backup file (`.vaultbackup`): the master-password
+  and recovery-code wraps plus the sealed vault, never the device's Face ID or Touch ID wrap. It opens
+  only with that vault's master password or recovery code. Restore checks the format and version.
+  The unencrypted export (logins as CSV, or everything as JSON) shows a warning and needs Face ID,
+  Touch ID or the master password first. The CSV leaves out items in the Trash; the JSON keeps each
+  item's Trash date.
+- **Recovery reset.** Unlocking with the recovery code no longer opens the vault straight away. Vault
+  requires a new master password and shows a new recovery code first, on iPhone and Mac, so a leaked
+  code is retired as soon as it is used.
+- **AI access off by default, fill mode.** New installs start with Claude access off. The default
+  `fill_login` tool has Vault fill the open Chrome tab, only on that login's own https site, and Claude
+  hears only whether it worked. Reading a password as text (`get_login`) is a second switch, off by
+  default, with Touch ID every time and no time window. Both share an hourly cap of 10 and the log.
+- **Chrome lockout.** In iPhone mode, five wrong master passwords are free, then Chrome waits 30
+  seconds, 1, 5 and 15 minutes. After 10 wrong tries in a row master-password unlock turns off until
+  the QR code is scanned again. A master password change on another device does the same, so an old
+  password never unlocks Chrome. The counter is kept on disk, so closing Chrome does not reset it.
+- **Trash.** Deleting moves an item to the Trash for 30 days. The flag and date sync. Trashed items
+  are hidden from lists, AutoFill, Chrome, Health and the AI helper, and are removed for good (a
+  deletion marker) after 30 days on every device, Chrome included.
+- **Sync server limits.** Per vault, 120 requests a minute for its own devices and a separate 20 a
+  minute for everything else; per client IP, 30 new vaults an hour and 100 a day and 60 new link
+  channels an hour; 6 MiB per vault and 4 KB per link hand-off. These are in the code but were not
+  deployed as part of this work.
+- **Imports.** New readers for 1Password, Bitwarden, LastPass, Chrome, Apple Passwords and Google
+  Authenticator transfer links (a small bounds-checked protobuf reader, tested against bad input).
+  An import never replaces a password already in Vault.
+
+### Not built
+
+No Android, Windows or Linux app; no Firefox or Safari extension; no sharing or emergency access; no
+attachments; no counter-based (HOTP) codes; no passkeys from export files. The Mac app is not
+notarized yet (`scripts/release-mac.sh --notarize <profile>` does it). Physical-device checks of
+AutoFill, QR linking and recovery are still to do.
+
+**Vault has still not had an independent security audit.** These reviews were done with an AI
+assistant on synthetic data. Treat them as a careful self-review, not as an audit.
+
 ## Reproduction and branch state
 
 Build and run only a Debug throwaway vault. From the repo root:
@@ -158,4 +202,4 @@ python3 e2e/security_socket_dos_test.py
 VAULT_TEST_MODE=1 VAULT_TEST_CLEANUP=1 build/security-audit-dd/Build/Products/Debug/Vault.app/Contents/MacOS/Vault
 ```
 
-Start the Worker in another terminal before its Worker-backed tests. Do not point these tests at production. The report records local tests only; GitHub publication and physical-device checks are separate outcomes.
+`scripts/test-all.sh` runs all of these, the newer ones and the iOS unit tests in one go, with its own local Worker. Start the Worker in another terminal before its Worker-backed tests when running them one by one. Do not point these tests at production. The report records local tests only; GitHub publication and physical-device checks are separate outcomes.

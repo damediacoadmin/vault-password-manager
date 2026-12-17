@@ -78,12 +78,26 @@ async function tabMemo(tabId) {
   const k = "tab" + tabId;
   return (await chrome.storage.session.get(k))[k] || {};
 }
-async function setTabMemo(tabId, patch) {
-  const k = "tab" + tabId;
-  const cur = (await chrome.storage.session.get(k))[k] || {};
-  await chrome.storage.session.set({ [k]: { ...cur, ...patch } });
+// One update at a time, so two quick updates (a sign-in noticed while the page starts to navigate)
+// never overwrite each other.
+let memoQueue = Promise.resolve();
+function setTabMemo(tabId, patch) {
+  const run = memoQueue.then(async () => {
+    const k = "tab" + tabId;
+    const cur = (await chrome.storage.session.get(k))[k] || {};
+    await chrome.storage.session.set({ [k]: { ...cur, ...patch } });
+  });
+  memoQueue = run.catch(() => {});
+  return run;
 }
 chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove("tab" + tabId));
+// Without the "tabs" permission Chrome hides tab addresses. The top frame of each page reports in
+// when it loads (Chrome supplies its address, not the page), and a new navigation forgets it.
+chrome.tabs.onUpdated?.addListener((tabId, info) => { if (info.status === "loading") setTabMemo(tabId, { top: null, focusFrame: null }); });
+async function withURL(tab) {
+  if (tab && !tab.url) { const top = (await tabMemo(tab.id)).top; if (top) tab.url = top; }
+  return tab;
+}
 
 function siteKey(host) { return (host || "").replace(/^www\./, ""); }
 function hostOf(url) { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } }
@@ -91,12 +105,13 @@ function secureURL(url) { try { return new URL(url).protocol === "https:"; } cat
 
 // ---------- filling ----------
 
-async function fillInto(tabId, frameId, url, id, only, master) {
+async function fillInto(tabId, frameId, url, id, only, master, ticket) {
   if (!secureURL(url)) return { ok: false, error: "Vault fills saved logins only on secure websites." };
-  const r = await vault("fill", { id, url, ...(master ? { master } : {}) });
+  const r = await vault("fill", { id, url, ...(master ? { master } : {}), ...(ticket ? { ticket } : {}) });
   if (!r.ok) return r;
   const payload = { type: "vault-fill", username: r.username, password: r.password, code: r.code, only };
-  await chrome.tabs.sendMessage(tabId, payload, { frameId }).catch(() => {});
+  const placed = await chrome.tabs.sendMessage(tabId, payload, { frameId }).catch(() => null);
+  if (ticket && !placed?.password && !placed?.user) return { ok: false, error: "The open tab has no sign-in form to fill." };
   if (!only && r.password) await setTabMemo(tabId, { lastPick: { id, base: siteKey(hostOf(url)), at: Date.now() } });
   if (only === "username") await setTabMemo(tabId, { lastPick: { id, base: siteKey(hostOf(url)), at: Date.now() } });
   if (r.code) await setTabMemo(tabId, { code: { id, base: siteKey(hostOf(url)), at: Date.now() } });
@@ -111,6 +126,66 @@ async function generateInto(tabId, frameId, url) {
   return { ok: true };
 }
 
+// ---------- clipboard ----------
+// A copied password or code is cleared 60 seconds later. The popup is usually closed by then, so
+// an alarm wakes this worker, which opens a hidden offscreen page to empty the clipboard. Chrome
+// gives extensions no way to read what is there without the clipboardRead permission (which shows
+// a warning), so it is emptied whatever it holds by then.
+const CLIP_ALARM = "vault-clear-clipboard";
+const CLIP_SECONDS = 60;
+async function clipboardCopied() {
+  await chrome.alarms.create(CLIP_ALARM, { when: Date.now() + CLIP_SECONDS * 1000 });
+}
+async function clearClipboard() {
+  const url = chrome.runtime.getURL("offscreen.html");
+  const open = (await chrome.runtime.getContexts?.({ contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [url] }))?.length;
+  if (!open) await chrome.offscreen.createDocument({ url, reasons: ["CLIPBOARD"], justification: "Clear a copied password from the clipboard." });
+  try { return await chrome.runtime.sendMessage({ type: "offscreen-clear-clipboard" }); }
+  finally { await chrome.offscreen.closeDocument().catch(() => {}); }
+}
+chrome.alarms?.onAlarm.addListener((a) => { if (a.name === CLIP_ALARM) clearClipboard().catch(() => {}); });
+// For automated tests (Chrome for Testing): the same steps the alarm runs.
+globalThis.vaultClipboard = { copied: clipboardCopied, clear: clearClipboard };
+
+// ---------- AI fill (Mac mode) ----------
+// When the owner approves an AI assistant's fill_login on the Mac, Vault answers this long wait with
+// a one-time ticket for one login and one site. We fill it into the open tab only if that tab is the
+// login's own https site (the Mac checks again), then report back just "filled" or why not.
+
+let aiListening = false;
+let aiStoppedAt = 0;
+async function aiListen(force = false) {
+  if (aiListening || (!force && Date.now() - aiStoppedAt < 60000)) return;
+  aiListening = true;
+  try {
+    while ((await mode()) === "mac") {
+      const r = await vault("ai-wait", {}, 40000);
+      if (r.ok && r.fill) { await aiFill(r); continue; }
+      if (r.ok) continue;
+      if (r.code !== "timeout") break;   // not paired, turned off, or Vault is not running
+    }
+  } finally { aiListening = false; aiStoppedAt = Date.now(); }
+}
+
+async function aiFill(r) {
+  const done = (res) => vault("ai-done", { ticket: r.fill, ok: res.ok ? "1" : "0", error: res.ok ? "" : String(res.error || "") }, 8000);
+  let tab = await withURL((await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]);
+  if (!tab?.url || !/^https?:/.test(tab.url)) {
+    // No focused browser window (for example Chrome is in the background): use the one website showing.
+    const all = await Promise.all((await chrome.tabs.query({ active: true })).map(withURL));
+    const shown = all.filter((t) => /^https?:/.test(t.url || ""));
+    if (shown.length === 1) tab = shown[0];
+  }
+  if (!tab?.url || !/^https?:/.test(tab.url)) return done({ ok: false, error: "No website is open in Chrome." });
+  const frame = (await tabMemo(tab.id)).focusFrame;
+  const target = frame && frame.at > Date.now() - 5 * 60 * 1000 ? frame : { frameId: 0, url: tab.url };
+  if (!secureURL(target.url)) return done({ ok: false, error: "The open tab is not a secure (https) page." });
+  return done(await fillInto(tab.id, target.frameId, target.url, r.id, undefined, undefined, r.fill));
+}
+
+chrome.runtime.onStartup?.addListener(() => aiListen(true));
+aiListen(true);
+
 // ---------- messages ----------
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -119,6 +194,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 });
 
 async function handle(msg, sender) {
+  aiListen();
   const fromExtensionPage = sender.id === chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL(""));
   const tabId = sender.tab?.id;
 
@@ -170,6 +246,7 @@ async function handle(msg, sender) {
     }
     case "offer-pending": {
       if (!sender.tab || sender.frameId !== 0) return { ok: false };
+      await setTabMemo(tabId, { top: sender.url });
       const memo = await tabMemo(tabId);
       return { ok: !!(memo.offer && Date.now() - memo.offer.at < SAVE_OFFER_MS) };
     }
@@ -183,19 +260,20 @@ async function handle(msg, sender) {
 
 async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tab;
+  return withURL(tab);
 }
 
 async function handleUI(msg, sender) {
   switch (msg.type) {
     case "status": { const r = await vault("status", {}, 8000); return { ...r, mode: await mode() }; }
+    case "clipboard-copied": await clipboardCopied(); return { ok: true };
     case "link-start": return Local.linkStart();
     case "link-poll": return Local.linkPoll();
     case "link-confirm": return Local.linkConfirm(msg.code || "");
     case "unlink": return Local.unlink();
-    case "use-mac": await chrome.storage.local.set({ mode: "mac" }); return { ok: true };
+    case "use-mac": await chrome.storage.local.set({ mode: "mac" }); aiListen(true); return { ok: true };
     case "pair-code": { const id = await identity(); return { ok: true, code: await pairCode(id.client, id.key) }; }
-    case "pair": return vault("pair", { name: msg.name || "Chrome" });
+    case "pair": { const r = await vault("pair", { name: msg.name || "Chrome" }); if (r.ok) aiListen(true); return r; }
     case "unlock": return vault("unlock", { master: msg.master || "" }, 60000);
     case "lock": return vault("lock");
     case "search": return vault("search", { q: msg.q || "" }, 8000);
@@ -246,7 +324,7 @@ async function handleUI(msg, sender) {
       let code = null;
       if (m.mode === "otp" && memo.code && memo.code.base === base && Date.now() - memo.code.at < LAST_PICK_MS) {
         const item = r.logins.find((l) => l.id === memo.code.id);
-        const c = item ? await vault("code", { id: memo.code.id }, 8000) : { ok: false };
+        const c = item ? await vault("code", { id: memo.code.id, url: m.url }, 8000) : { ok: false };
         if (c.ok) code = { id: memo.code.id, code: c.code, seconds: c.seconds, title: item?.title || "", username: item?.username || "" };
       }
       return { ok: true, mode: m.mode, host: r.host, logins: r.logins, lastPick: lp, code };
@@ -262,7 +340,7 @@ async function handleUI(msg, sender) {
       if (!secureURL(m.url)) return { ok: false, code: "denied" };
       const list = await vault("logins", { url: m.url }, 8000);
       if (!list.ok || !list.logins.some((l) => l.id === msg.id)) return { ok: false, code: "denied" };
-      const c = await vault("code", { id: msg.id, active: true }, 8000);
+      const c = await vault("code", { id: msg.id, url: m.url }, 8000);
       if (c.ok) await chrome.tabs.sendMessage(m.tabId, { type: "vault-fill", code: c.code, only: "code" }, { frameId: m.frameId }).catch(() => {});
       return c;
     }
@@ -289,18 +367,25 @@ async function handleUI(msg, sender) {
       const tabId = sender.tab.id;
       const memo = await tabMemo(tabId);
       const o = memo.offer;
-      await setTabMemo(tabId, { offer: null });
-      chrome.tabs.sendMessage(tabId, { type: "vault-offer-close" }, { frameId: 0 }).catch(() => {});
-      if (!o) return { ok: false };
+      const close = async () => {
+        await setTabMemo(tabId, { offer: null });
+        chrome.tabs.sendMessage(tabId, { type: "vault-offer-close" }, { frameId: 0 }).catch(() => {});
+      };
+      if (!o) { await close(); return { ok: false }; }
       if (msg.answer === "never") {
         const { never = [] } = await chrome.storage.local.get("never");
         never.push(siteKey(o.host));
         await chrome.storage.local.set({ never: [...new Set(never)] });
+        await close();
         return { ok: true };
       }
-      if (msg.answer !== "save") return { ok: true };
-      return vault("save", { url: o.url, id: o.status === "update" ? o.id : "", username: msg.username ?? o.username,
+      if (msg.answer !== "save") { await close(); return { ok: true }; }
+      // Keep the offer and the bar until Vault has really saved it, so a failure can be retried.
+      const r = await vault("save", { url: o.url, id: o.status === "update" ? o.id : "", username: msg.username ?? o.username,
         password: o.password, title: msg.title || o.title });
+      if (r.ok) await close();
+      else await setTabMemo(tabId, { offer: { ...o, at: Date.now() } });
+      return r.ok ? r : { ok: false, error: r.error || "Could not save. Is Vault unlocked?" };
     }
   }
   return { ok: false, error: "Unknown request." };

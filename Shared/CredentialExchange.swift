@@ -93,11 +93,5 @@ enum CredentialExchange {
         return VaultItem.Field(label: label, value: v, secret: secret)
     }
 
-    private static func base32(_ d: Data) -> String {
-        let a = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
-        var out = "", buffer = 0, bits = 0
-        for b in d { buffer = (buffer << 8) | Int(b); bits += 8; while bits >= 5 { out.append(a[(buffer >> (bits - 5)) & 31]); bits -= 5 } }
-        if bits > 0 { out.append(a[(buffer << (5 - bits)) & 31]) }
-        return out
-    }
+    private static func base32(_ d: Data) -> String { Base32.encode(d) }
 }

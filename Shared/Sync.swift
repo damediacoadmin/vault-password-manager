@@ -86,9 +86,10 @@ final class Sync: ObservableObject {
     private var busy = false
 
     enum SyncError: LocalizedError {
-        case rollback, retired, wouldEmpty
+        case rollback, retired, wouldEmpty, tooLarge
         var errorDescription: String? {
             switch self {
+            case .tooLarge: return "Your vault is too large to sync (the limit is about 4 MB). Remove large notes or attachments, then try again."
             case .wouldEmpty: return "Sync paused: this device would remove most of your synced items. Nothing was sent."
             case .rollback: return "Rollback detected. The sync server returned an older or mismatched vault."
             case .retired: return "This vault copy was retired. Rejoin from an active device."
@@ -344,6 +345,7 @@ final class Sync: ObservableObject {
         do {
             // Pull and merge first.
             var remoteCount = 0
+            var remotePayload: VaultPayload?
             let fetched = try await Self.getRemote(id: id, token: tok)
             guard stillOnVault(id) else { throw RotationError.changed }
             if let remote = fetched {
@@ -351,6 +353,7 @@ final class Sync: ObservableObject {
                 try Self.pin(id: id, version: remote.version, sealed: remote.payload)
                 version = remote.version
                 remoteCount = p.items.count
+                remotePayload = p
                 status = "Merging \(p.items.count) items"
                 store.applyRemote(p)
             } else {
@@ -358,9 +361,10 @@ final class Sync: ObservableObject {
                 version = 0
             }
             store.touchDevice(Self.thisDevice)
-            // Push the merged result.
+            // Push the merged result, but only when it differs from what the server holds.
             var pushed = false
             for _ in 0..<3 {
+                if let rp = remotePayload, Self.fingerprint(store.payload) == Self.fingerprint(rp) { pushed = true; break }
                 // Guard: never upload a copy that has lost most of what the server holds
                 // (an empty or damaged local vault must not wipe the other devices).
                 if remoteCount >= 10, store.payload.items.count * 2 < remoteCount { throw SyncError.wouldEmpty }
@@ -381,6 +385,7 @@ final class Sync: ObservableObject {
                     try Self.pin(id: id, version: v, sealed: remoteSealed)
                     version = v
                     remoteCount = remote.items.count
+                    remotePayload = remote
                     store.applyRemote(remote)
                 }
             }
@@ -396,6 +401,9 @@ final class Sync: ObservableObject {
             state = .offline
         } catch SyncError.wouldEmpty {
             status = "Sync paused: would remove most items"
+            state = .offline
+        } catch SyncError.tooLarge {
+            status = "Vault too large to sync"
             state = .offline
         } catch SyncError.retired {
             status = "Old vault retired, rejoin from an active device"
@@ -423,7 +431,7 @@ final class Sync: ObservableObject {
               let envData = Data(base64Encoded: envB64) else { throw JoinError.notFound }
         let recovery = try JSONDecoder.vault.decode(RecoveryEnvelope.self, from: envData)
         step("Opening it with your recovery code")
-        let k = try VaultCrypto.unwrap(recovery, recoveryCode: recoveryCode)
+        let k = try Lockout.guarded { try VaultCrypto.unwrap(recovery, recoveryCode: recoveryCode) }
         guard vaultID(k) == id else { throw JoinError.badCode }
         step("Downloading the sealed vault")
         guard let remote = try await getRemote(id: id, token: token(k)) else { throw JoinError.notFound }
@@ -475,27 +483,89 @@ final class Sync: ObservableObject {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let o = (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
         if code == 200, let v = o["version"] as? Int { return (v, nil) }
+        if code == 413 { throw SyncError.tooLarge }
         if code == 409, let v = o["version"] as? Int, let p = (o["payload"] as? String).flatMap({ Data(base64Encoded: $0) }) { return (nil, (v, p)) }
         throw URLError(.badServerResponse)
     }
 
     // MARK: Merge
 
+    /// How often an idle device refreshes its "last seen" stamp in the synced vault.
+    nonisolated static let deviceStampInterval: TimeInterval = 6 * 3600
+    /// Deletion markers older than this are dropped, so the vault does not grow forever. A device that
+    /// was offline longer than this can bring a deleted item back.
+    nonisolated static let tombstoneDays: Double = 180
+
+    /// True when some item has been in the Trash longer than `VaultItem.trashDays`.
+    nonisolated static func expiringTrash(in p: VaultPayload, now: Date) -> Bool {
+        let limit = now.addingTimeInterval(-VaultItem.trashDays * 86_400)
+        return p.items.contains { ($0.trashed ?? .distantFuture) < limit }
+    }
+
+    /// Items in the Trash for more than 30 days become deletion markers, which sync like any delete.
+    nonisolated static func expireTrash(_ p: inout VaultPayload, now: Date) {
+        let limit = now.addingTimeInterval(-VaultItem.trashDays * 86_400)
+        let gone = p.items.filter { ($0.trashed ?? .distantFuture) < limit }
+        guard !gone.isEmpty else { return }
+        p.items.removeAll { ($0.trashed ?? .distantFuture) < limit }
+        var d = p.deleted ?? [:]
+        for it in gone { d[it.id.uuidString] = max(now, it.modified) }
+        p.deleted = d
+    }
+
+    /// A digest of what an upload would put on the server, to tell "changed" from "same". Leaves out
+    /// the server revision, and the AI activity log unless asked: a new log entry alone does not cause
+    /// an upload, it goes up with the next real change or device stamp. Dates are compared to the
+    /// millisecond, and lists whose order does not matter are sorted.
+    nonisolated static func fingerprint(_ p: VaultPayload, withLog: Bool = false) -> Data {
+        var n = p
+        n.syncRevision = nil
+        if !withLog { n.aiLog = [] }
+        n.items.sort { $0.id.uuidString < $1.id.uuidString }
+        n.devices = n.devices?.sorted { $0.id < $1.id }
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        e.dateEncodingStrategy = .custom { d, enc in
+            var c = enc.singleValueContainer()
+            try c.encode(Int64((d.timeIntervalSince1970 * 1000).rounded()))
+        }
+        guard var json = try? e.encode(n) else { return Data(UUID().uuidString.utf8) }
+        defer { json.resetBytes(in: 0..<json.count) }
+        return Data(SHA256.hash(data: json))
+    }
+
     /// Item-level merge: newest edit wins, deletions win over older edits.
     nonisolated static func merge(_ a: VaultPayload, _ b: VaultPayload) -> VaultPayload {
         var out = a
         var tomb = a.deleted ?? [:]
         for (k, v) in b.deleted ?? [:] { tomb[k] = max(tomb[k] ?? .distantPast, v) }
+        let oldest = Date().addingTimeInterval(-tombstoneDays * 86_400)
+        tomb = tomb.filter { $0.value > oldest }
         var byID = [UUID: VaultItem]()
         for it in a.items + b.items {
             if let cur = byID[it.id], cur.modified >= it.modified { continue }
             byID[it.id] = it
         }
+        // "Last used" is not an edit: keep the latest from either side so it syncs too.
+        for it in a.items + b.items {
+            guard let d = it.lastUsed, var cur = byID[it.id], (cur.lastUsed ?? .distantPast) < d else { continue }
+            cur.lastUsed = d; byID[it.id] = cur
+        }
+        for (id, it) in byID where it.history.count > VaultItem.historyLimit {
+            var cur = it; cur.history = Array(it.history.prefix(VaultItem.historyLimit)); byID[id] = cur
+        }
         out.items = byID.values.filter { it in (tomb[it.id.uuidString].map { $0 < it.modified } ?? true) }
             .sorted { $0.created < $1.created }
         out.deleted = tomb.isEmpty ? nil : tomb
+        expireTrash(&out, now: Date())
+        tomb = out.deleted ?? [:]
+        out.deleted = tomb.isEmpty ? nil : tomb
         if (b.quickUsernamesChanged ?? .distantPast) > (a.quickUsernamesChanged ?? .distantPast) {
             out.quickUsernames = b.quickUsernames; out.quickUsernamesChanged = b.quickUsernamesChanged
+        }
+        if (b.masterChanged ?? .distantPast) > (a.masterChanged ?? .distantPast) { out.masterChanged = b.masterChanged }
+        if (b.aiEnabledChanged ?? .distantPast) > (a.aiEnabledChanged ?? .distantPast) {
+            out.aiEnabled = b.aiEnabled; out.aiEnabledChanged = b.aiEnabledChanged
         }
         var devs = [String: SyncedDevice]()
         for d in (a.devices ?? []) + (b.devices ?? []) { if let c = devs[d.id], c.lastSeen >= d.lastSeen { continue }; devs[d.id] = d }

@@ -125,7 +125,7 @@ final class VaultTests: XCTestCase {
     }
 
     @MainActor func testSyncMergeNewestWinsAndDeletesStick() {
-        let t0 = Date(timeIntervalSince1970: 1000), t1 = Date(timeIntervalSince1970: 2000)
+        let t0 = Date().addingTimeInterval(-2000), t1 = Date().addingTimeInterval(-1000)
         var a = VaultPayload(), b = VaultPayload()
         let shared = UUID(), gone = UUID()
         a.items = [VaultItem(id: shared, title: "Old", modified: t0), VaultItem(id: gone, title: "Gone", modified: t0)]
@@ -161,11 +161,11 @@ final class VaultTests: XCTestCase {
         store.eraseEverything()
     }
 
-    func testLockoutAfterFiveWrongTries() {
+    func testLockoutAfterFiveWrongTries() throws {
         Lockout.reset()
-        for _ in 0..<4 { Lockout.fail() }
+        for _ in 0..<4 { try Lockout.fail() }
         XCTAssertNoThrow(try Lockout.check())
-        Lockout.fail()
+        try Lockout.fail()
         XCTAssertThrowsError(try Lockout.check())
         Lockout.reset()
         XCTAssertNoThrow(try Lockout.check())
@@ -213,3 +213,28 @@ enum TestZip {
 }
 
 import Compression
+
+final class RecoveryCodeTests: XCTestCase {
+    func testFormatAndAlphabet() {
+        let allowed = Set(VaultCrypto.recoveryAlphabet)
+        XCTAssertEqual(allowed.count, 31)
+        for _ in 0..<200 {
+            let c = VaultCrypto.newRecoveryCode()
+            let groups = c.split(separator: "-")
+            XCTAssertEqual(groups.count, 6)
+            XCTAssertTrue(groups.allSatisfy { $0.count == 5 })
+            XCTAssertTrue(c.replacingOccurrences(of: "-", with: "").allSatisfy { allowed.contains($0) })
+        }
+    }
+
+    /// With modulo bias the first 8 symbols would come up about 9/8 as often as the rest
+    /// (a gap of about 12 percent). Unbiased, the two groups match within sampling noise.
+    func testNoModuloBias() {
+        var counts = [Character: Int]()
+        for _ in 0..<4000 { for ch in VaultCrypto.newRecoveryCode() where ch != "-" { counts[ch, default: 0] += 1 } }
+        let a = VaultCrypto.recoveryAlphabet
+        let first = Double(a.prefix(8).map { counts[$0] ?? 0 }.reduce(0, +)) / 8
+        let rest = Double(a.dropFirst(8).map { counts[$0] ?? 0 }.reduce(0, +)) / Double(a.count - 8)
+        XCTAssertLessThan(abs(first / rest - 1), 0.04, "first symbols are over-represented")
+    }
+}

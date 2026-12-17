@@ -22,3 +22,12 @@ enum TestMode {
     }
     #endif
 }
+
+/// Auto-lock limits. The Mac had a "Never" choice (0); it now means the longest allowed, 8 hours.
+enum AutoLockLimit {
+    static let macLongest = 8 * 3600
+    static func mac(_ stored: Int?) -> Int {
+        guard let s = stored else { return 900 }
+        return s <= 0 || s > macLongest ? macLongest : s
+    }
+}

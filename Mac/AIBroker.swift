@@ -4,18 +4,28 @@ import SwiftUI
 import LocalAuthentication
 import Security
 
-/// Lets an AI assistant ask for ONE login at a time. Requests arrive on a private Unix socket
-/// from the signed `vault-mcp` helper only, and each one needs the owner's click plus Touch ID
-/// (or the Mac password). There is no way to list or export the vault through here.
+/// Lets an AI assistant use ONE login at a time. Requests arrive on a private Unix socket from the
+/// signed `vault-mcp` helper only, and each one needs the owner's click plus Touch ID (or the Mac
+/// password). There is no way to list or export the vault through here.
+///
+/// Off until the owner turns it on in Settings. Two modes:
+/// - fill (default, recommended): Vault asks the Chrome extension to fill the login into the open
+///   tab for that site. The AI never sees the password or one-time code, only "filled" or a reason.
+/// - read: the password is returned as text. Off unless the owner separately turns on
+///   "Let AI read passwords as text".
 @MainActor
 final class AIBroker: ObservableObject {
     private struct GrantKey: Hashable { let host: String; let session: String }
     struct Grant { let host: String; let until: Date; var minutesLeft: Int { max(0, Int(until.timeIntervalSinceNow / 60.0 + 0.99)) } }
-    struct Pending: Identifiable { let id = UUID(); let client: String; let site: String; let reason: String; let item: VaultItem? ; let event: AIEvent }
+    struct Pending: Identifiable { let id = UUID(); let client: String; let site: String; let reason: String; let item: VaultItem? ; let event: AIEvent; var reveal = false }
 
     @Published private var grants: [GrantKey: Date] = [:]
     @Published var pending: Pending?
-    @Published var enabled = TestMode.isOn ? true : UserDefaults.standard.object(forKey: "aiEnabled") as? Bool ?? true
+    @Published var enabled: Bool
+    /// Separate, off-by-default permission for `get_login`, which hands the password to the AI as text.
+    @Published var revealEnabled: Bool
+    /// Set by the app delegate: fill requests go to the Chrome extension through it.
+    weak var browser: BrowserBroker?
 
     let store: VaultStore
     private var server: SocketServer?
@@ -27,11 +37,35 @@ final class AIBroker: ObservableObject {
     #endif
 
     static let hourlyLimit = 10
+    /// A "skip the card" grant covers one site for this long, at most.
+    static let grantMinutes = 5
     static var socketPath: String {
         TestMode.supportDir.appendingPathComponent("ai.sock").path
     }
 
-    init(store: VaultStore) { self.store = store }
+    init(store: VaultStore) {
+        self.store = store
+        #if DEBUG
+        if TestMode.isOn {   // tests choose; nothing is on unless asked for
+            let env = ProcessInfo.processInfo.environment
+            enabled = env["VAULT_TEST_AI_ENABLED"] == "1"
+            revealEnabled = env["VAULT_TEST_AI_REVEAL"] == "1"
+            return
+        }
+        #endif
+        let d = UserDefaults.standard
+        if d.object(forKey: "aiEnabled") == nil {
+            // Off for new installs. A Mac that already has a vault was using the old default (on), so
+            // keep it on and say so in Settings instead of silently changing it.
+            d.set(VaultKeychain.vaultPresence() != .missing, forKey: "aiEnabled")
+            if VaultKeychain.vaultPresence() != .missing { d.set(true, forKey: "aiEnabledByOldDefault") }
+        }
+        enabled = d.bool(forKey: "aiEnabled")
+        revealEnabled = d.bool(forKey: "aiRevealPasswords")
+    }
+
+    /// True when access is on only because an older version turned it on by default.
+    var onByOldDefault: Bool { !TestMode.isOn && UserDefaults.standard.bool(forKey: "aiEnabledByOldDefault") }
 
     var activeGrants: [Grant] {
         var sites: [String: Date] = [:]
@@ -40,9 +74,26 @@ final class AIBroker: ObservableObject {
     }
     var requestsThisHour: Int { recent.filter { $0 > Date().addingTimeInterval(-3600) }.count }
 
+    /// When this Mac's setting last changed. A newer "off" from another device turns it off here too.
+    private var enabledAt = UserDefaults.standard.object(forKey: "aiEnabledAt") as? Date ?? .distantPast
+
     func setEnabled(_ on: Bool) {
         enabled = on
-        if !TestMode.isOn { UserDefaults.standard.set(on, forKey: "aiEnabled") }   // tests never change the real setting
+        enabledAt = Date()
+        if !TestMode.isOn {   // tests never change the real setting
+            UserDefaults.standard.set(on, forKey: "aiEnabled")
+            UserDefaults.standard.set(enabledAt, forKey: "aiEnabledAt")
+            UserDefaults.standard.removeObject(forKey: "aiEnabledByOldDefault")
+        }
+        if !on { grants.removeAll() }
+        // Shown to the other devices (the iPhone hides per-login AI switches while it is off). It never
+        // turns AI access on for this Mac: that only follows this Mac's own setting.
+        if store.state == .unlocked && store.payload.aiEnabled != on { store.setAIEnabled(on) }
+    }
+
+    func setRevealEnabled(_ on: Bool) {
+        revealEnabled = on
+        if !TestMode.isOn { UserDefaults.standard.set(on, forKey: "aiRevealPasswords") }
         if !on { grants.removeAll() }
     }
 
@@ -64,7 +115,8 @@ final class AIBroker: ObservableObject {
         let site = (req["site"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let reason = String((req["reason"] ?? "").prefix(200))
         let client = String((req["client"] ?? "AI assistant").prefix(60))
-        var event = AIEvent(client: client, site: site, reason: reason, result: .waiting)
+        let reveal = req["mode"] == "read"
+        var event = AIEvent(client: client, site: site, reason: reason, result: .waiting, revealed: reveal ? true : nil)
 
         func finish(_ r: AIEvent.Result, _ body: [String: Any]) -> [String: Any] {
             event.result = r
@@ -73,7 +125,13 @@ final class AIBroker: ObservableObject {
         }
 
         guard store.state != .empty else { return ["ok": false, "error": "Vault is not set up on this Mac yet."] }
-        guard enabled else { return finish(.blocked, ["ok": false, "error": "Claude access is turned off in Vault."]) }
+        // Turning AI access off on another device (it syncs) turns it off here too. Turning it on never does.
+        if enabled, store.state == .unlocked, !store.payload.aiEnabled,
+           let changed = store.payload.aiEnabledChanged, changed > enabledAt { setEnabled(false) }
+        guard enabled else { return finish(.blocked, ["ok": false, "error": "Claude access is turned off in Vault. The owner can turn it on in Vault on the Mac, under Claude access."]) }
+        guard !reveal || revealEnabled else {
+            return finish(.blocked, ["ok": false, "error": "Reading passwords as text is turned off in Vault. Use fill_login to have Vault fill the login in Chrome instead."])
+        }
         guard let host = Domain.host(from: site) else { return finish(.notFound, ["ok": false, "error": "Ask for a website, for example github.com."]) }
         guard let session = req["session"], UUID(uuidString: session) != nil else {
             return finish(.blocked, ["ok": false, "error": "Reconnect the AI assistant to Vault."])
@@ -85,10 +143,11 @@ final class AIBroker: ObservableObject {
         }
 
         let wasLocked = store.state != .unlocked
-        // A live 15-minute grant for this site skips the card but still needs the vault open.
+        // A live grant for this one site and this helper skips the card but still needs the vault open.
         let grantKey = GrantKey(host: host, session: session)
-        if let until = grants[grantKey], until > Date(), !wasLocked, let item = match(host) {
-            return finish(.allowedWindow, credential(item))
+        // Reading a password as text always asks again: no grant covers it.
+        if !reveal, let until = grants[grantKey], until > Date(), !wasLocked, let item = match(host) {
+            return finish(.allowedWindow, await deliver(item, host: host, reveal: reveal))
         }
 
         let item = wasLocked ? nil : match(host)
@@ -97,7 +156,8 @@ final class AIBroker: ObservableObject {
             return finish(blocked ? .blocked : .notFound, ["ok": false, "error": blocked ? "The owner set this login to never be shared with AI." : "No login saved for \(host)."])
         }
 
-        let choice = await ask(Pending(client: client, site: host, reason: reason, item: item, event: event))
+        var choice = await ask(Pending(client: client, site: host, reason: reason, item: item, event: event, reveal: reveal))
+        if reveal && choice == .allowedWindow { choice = .allowedOnce }
         guard choice == .allowedOnce || choice == .allowedWindow else {
             return finish(.denied, ["ok": false, "error": "The owner said no."])
         }
@@ -114,10 +174,18 @@ final class AIBroker: ObservableObject {
             if wasLocked { store.lock() }
             return r
         }
-        if choice == .allowedWindow { grants[grantKey] = Date().addingTimeInterval(15 * 60) }
-        let body = finish(choice, credential(found))
+        if choice == .allowedWindow { grants[grantKey] = Date().addingTimeInterval(Double(Self.grantMinutes) * 60) }
+        let delivered = await deliver(found, host: host, reveal: reveal)
+        let body = finish((delivered["ok"] as? Bool) == true ? choice : .notFound, delivered)
         if wasLocked { store.lock() }
         return body
+    }
+
+    /// Read mode returns the login; fill mode has Chrome fill it and returns only the outcome.
+    private func deliver(_ item: VaultItem, host: String, reveal: Bool) async -> [String: Any] {
+        if reveal { return credential(item) }
+        guard let browser else { return ["ok": false, "error": "Chrome is not connected to Vault on this Mac."] }
+        return await browser.aiFill(item: item, host: host)
     }
 
     private var pendingLog: [AIEvent] = []
@@ -213,12 +281,15 @@ struct ApprovalCard: View {
                     Text(p.item.map { "\($0.title) login" } ?? "Login for \(p.site)").font(.plex(17, .semibold)).foregroundStyle(Ink.text)
                     Text(p.item.map { "\($0.username) · \(p.site)" } ?? "\(p.site) · Vault is locked").font(.mono(13)).foregroundStyle(Ink.muted)
                 }
-                Text(p.reason.isEmpty ? "No reason given. Only this one login is sent." : "Reason given: \"\(p.reason)\" Only this one login is sent.")
-                    .font(.plex(13)).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
+                Text((p.reason.isEmpty ? "No reason given. " : "Reason given: \"\(p.reason)\" ")
+                     + (p.reveal ? "The password is sent to \(p.client) as text." : "Vault fills it into Chrome. \(p.client) never sees the password."))
+                    .font(.plex(13)).foregroundStyle(p.reveal ? Ink.amber : Ink.mid).fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 8) {
                     Button("Allow once") { broker.answer(.allowedOnce) }.buttonStyle(InkButtonStyle(kind: .primary, height: 38))
                         .keyboardShortcut(.defaultAction)
-                    Button("Allow for 15 minutes") { broker.answer(.allowedWindow) }.buttonStyle(InkButtonStyle(kind: .secondary, height: 38))
+                    if !p.reveal {
+                        Button("Allow for \(AIBroker.grantMinutes) minutes on this site") { broker.answer(.allowedWindow) }.buttonStyle(InkButtonStyle(kind: .secondary, height: 38))
+                    }
                     Button("Deny") { broker.answer(.denied) }.buttonStyle(InkButtonStyle(kind: .destructive, height: 38))
                         .keyboardShortcut(.cancelAction)
                 }

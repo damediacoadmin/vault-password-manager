@@ -7,8 +7,10 @@ import Foundation
 ///   -open Title     push the item with this title
 ///   -edit           also open its editor
 ///   -locked         lock the demo vault after seeding
+///   -recovered      lock, then unlock with the recovery code (shows the required new-password step)
 ///   -fresh          erase and show first-run setup
 ///   -stage S        with -fresh: open setup at password, sealing or kit (sealing and kit are frozen mockups of the real screens)
+///   -empty          with -demo: an unlocked vault with no items (the first-run home screen)
 ///   -nocover        never show the privacy cover, so simctl screenshots work
 enum DemoSeed {
     static var args: [String] { ProcessInfo.processInfo.arguments }
@@ -26,12 +28,13 @@ enum DemoSeed {
         if args.contains("-fresh") { store.eraseEverything(); return }
         guard args.contains("-demo") else { return }
         store.eraseEverything()
-        _ = try? store.create(master: "demo-only-not-real-0", useBiometrics: false)
+        let code = try? store.create(master: "demo-only-not-real-0", useBiometrics: false)
         store.finishSetup()
+        if args.contains("-empty") { return }
         let old = Date().addingTimeInterval(-3 * 365 * 86_400)
         var items: [VaultItem] = [
             VaultItem(title: "GitHub", username: "damedia-admin", password: "harbor-Tangle-7-velvet-Orbit", urls: ["github.com"], otp: "JBSWY3DPEHPK3PXP", collection: "Work", passwordChanged: Date().addingTimeInterval(-130 * 86_400), lastUsed: Date()),
-            VaultItem(title: "Cloudflare", username: "dave@example.com", password: "quartz-Ember-3-saddle-river", urls: ["cloudflare.com"], otp: "KRSXG5CTMVRXEZLU", collection: "Work", lastUsed: Date().addingTimeInterval(-600)),
+            VaultItem(title: "Cloudflare", username: "dave@example.com", password: "quartz-Ember-3-saddle-river", urls: ["cloudflare.com", "dash.cloudflare.com", "app:com.cloudflare.app"], otp: "KRSXG5CTMVRXEZLU", collection: "Work", lastUsed: Date().addingTimeInterval(-600)),
             VaultItem(title: "Stripe", username: "billing@example.com", password: "Summer2019!", urls: ["stripe.com"], collection: "Work", lastUsed: Date().addingTimeInterval(-3600)),
             VaultItem(title: "Old forum", username: "dave", password: "Summer2019!", urls: ["forum.example.org"], passwordChanged: old),
             VaultItem(title: "Utility bill", username: "dmiller", password: "password1", urls: ["utility.example.com"], passwordChanged: old),
@@ -44,6 +47,7 @@ enum DemoSeed {
         items.append(VaultItem(kind: .note, title: "Wi-Fi at the office", notes: "Network: Studio\nPassword: in the drawer"))
         store.add(items)
         if args.contains("-locked") { store.lock() }
+        if args.contains("-recovered"), let code { store.lock(); try? store.unlock(recoveryCode: code) }
     }
 }
 #endif

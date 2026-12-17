@@ -12,19 +12,46 @@ enum Ink {
     static let panelHi = Color(red: 0.106, green: 0.118, blue: 0.137)   // #1B1E23
     /// Grouped row surface on iPhone, one step up from the background.
     static let row = Color(red: 0.086, green: 0.094, blue: 0.11)        // #16181C
-    static let line = Color(red: 0.165, green: 0.176, blue: 0.2)        // #2A2D33
+    static let line = Color(red: 0.165, green: 0.176, blue: 0.2)        // #2A2D33, dividers only
+    /// Borders of controls you type in or switch (fields, toggles): at least 3:1 against bg and panel.
+    /// With Increase Contrast it becomes `controlHigh`.
+    static let control = adaptive(Color(red: 0.384, green: 0.4, blue: 0.431), high: controlHigh)     // #62666E
+    static let controlHigh = Color(red: 0.6, green: 0.616, blue: 0.651) // #999DA6, Increase Contrast
+    static let mutedHigh = Color(red: 0.78, green: 0.77, blue: 0.745)   // #C7C4BE, Increase Contrast
     static let text = Color(red: 0.91, green: 0.902, blue: 0.882)       // #E8E6E1
-    static let mid = Color(red: 0.659, green: 0.647, blue: 0.62)        // #A8A59E
+    /// Secondary text. With Increase Contrast it is as bright as `mutedHigh`.
+    static let mid = adaptive(Color(red: 0.659, green: 0.647, blue: 0.62), high: Color(red: 0.8, green: 0.79, blue: 0.765))   // #A8A59E
     #if os(iOS)
-    static let muted = Color(red: 0.62, green: 0.608, blue: 0.58)       // #9E9B94, a touch lighter on iPhone
+    static let muted = adaptive(Color(red: 0.62, green: 0.608, blue: 0.58), high: mutedHigh)       // #9E9B94, a touch lighter on iPhone
     #else
-    static let muted = Color(red: 0.557, green: 0.545, blue: 0.518)     // #8E8B84
+    static let muted = adaptive(Color(red: 0.557, green: 0.545, blue: 0.518), high: mutedHigh)     // #8E8B84
     #endif
     static let amber = Color(red: 0.949, green: 0.647, blue: 0.255)     // #F2A541
     static let amberFill = Color(red: 0.118, green: 0.09, blue: 0.051)  // #1E170D
     static let amberLine = Color(red: 0.361, green: 0.263, blue: 0.125) // #5C4320
     static let red = Color(red: 1, green: 0.541, blue: 0.478)           // #FF8A7A
     static let green = Color(red: 0.55, green: 0.78, blue: 0.56)        // #8CC78F, "all good" only
+
+    /// A color that switches to `high` when the system's Increase Contrast setting is on.
+    static func adaptive(_ normal: Color, high: Color) -> Color {
+        #if os(iOS)
+        let n = UIColor(normal), h = UIColor(high)
+        return Color(uiColor: UIColor { $0.accessibilityContrast == .high ? h : n })
+        #else
+        let n = NSColor(normal), h = NSColor(high)
+        return Color(nsColor: NSColor(name: nil) { app in
+            app.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua]) != nil ? h : n
+        })
+        #endif
+    }
+}
+
+extension View {
+    /// The border every text field and switch gets: at least 3:1 against Vault's backgrounds, stronger
+    /// with Increase Contrast.
+    func controlBorder(_ radius: CGFloat = 6) -> some View {
+        overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(Ink.control, lineWidth: 1))
+    }
 }
 
 extension Font {
@@ -133,7 +160,7 @@ struct InkToggle: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     RoundedRectangle(cornerRadius: 4).fill(isOn ? Ink.amber : Ink.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(isOn ? Ink.amber : Ink.line))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(isOn ? Ink.amber : Ink.control))
                     RoundedRectangle(cornerRadius: 2).fill(isOn ? Ink.bg : Ink.muted).frame(width: 22, height: 22).padding(3)
                 }
                 .frame(width: 50, height: 30)

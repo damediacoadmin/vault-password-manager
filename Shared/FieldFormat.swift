@@ -67,3 +67,23 @@ extension VaultItem {
         return fields.map { f in var c = f; c.value = FieldFormat.apply(f.value, label: f.label, kind: kind, idType: type); return c }
     }
 }
+
+extension ItemKind {
+    /// The fields a new item of this kind starts with. Any other field is a custom one you named.
+    var defaultFields: [VaultItem.Field] {
+        switch self {
+        case .card: return [.init(label: "Name on card", value: ""), .init(label: "Number", value: "", secret: true),
+                            .init(label: "Expires", value: ""), .init(label: "Security code", value: "", secret: true)]
+        case .bank: return [.init(label: "Bank", value: ""), .init(label: "Routing number", value: "", secret: true),
+                            .init(label: "Account number", value: "", secret: true)]
+        case .identity: return [.init(label: "Type", value: ""), .init(label: "Number", value: "", secret: true),
+                                .init(label: "Name", value: ""), .init(label: "Expires", value: "")]
+        case .personal: return [.init(label: "Name", value: ""), .init(label: "Email", value: ""), .init(label: "Phone", value: ""),
+                                .init(label: "Address", value: "")]
+        case .login, .note: return []
+        }
+    }
+
+    /// Labels of the built-in fields, which keep their fixed names and formatting in the editor.
+    var builtInLabels: Set<String> { Set(defaultFields.map(\.label)) }
+}

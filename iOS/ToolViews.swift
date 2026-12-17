@@ -13,28 +13,37 @@ import UniformTypeIdentifiers
     @Published var lookupsDone = 0
     @Published var lookupsTotal = 0
     @Published var passwordsChecked = 0
+    /// Set when the last check could not finish (offline, server error). The previous result stays.
+    @Published var failure: String?
 
     func check(_ items: [VaultItem]) {
         guard !checking, !items.isEmpty else { return }
         checking = true
+        failure = nil
         lookupsDone = 0; lookupsTotal = 0
         passwordsChecked = items.filter { $0.kind == .login && !$0.password.isEmpty }.count
         Task {
-            breached = await BreachCheck.breachedIDs(items) { [weak self] done, total in
-                self?.lookupsDone = done; self?.lookupsTotal = total
+            do {
+                // The task already holds self until the check ends, so the progress callback does too.
+                breached = try await BreachCheck.breachedIDs(items) { done, total in
+                    self.lookupsDone = done; self.lookupsTotal = total
+                }
+                checkedAt = Date()
+            } catch {
+                failure = BreachCheck.Failure().localizedDescription
             }
-            checkedAt = Date()
             checking = false
         }
     }
 
-    func clear() { breached = []; checkedAt = nil }
+    func clear() { breached = []; checkedAt = nil; failure = nil }
 }
 
 struct HealthView: View {
     @EnvironmentObject var store: VaultStore
     @ObservedObject private var breaches = BreachState.shared
     @State private var showing: ListBox?
+    @State private var breachChoice = BreachSettings.choice
     private var breached: Set<UUID> { breaches.breached }
     private var checkedAt: Date? { breaches.checkedAt }
     private var checking: Bool { breaches.checking }
@@ -45,11 +54,11 @@ struct HealthView: View {
                 .navigationTitle("Health")
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
-                        Button(action: check) { Label("Check for Breaches", systemImage: "arrow.clockwise") }
+                        Button(action: turnOnAndCheck) { Label("Check for Breaches", systemImage: "arrow.clockwise") }
                             .disabled(checking || store.items.isEmpty)
                     }
                 }
-                .task { if checkedAt == nil { check() } }
+                .task { if checkedAt == nil, breaches.failure == nil, breachChoice == true { check() } }
                 .sheet(item: $showing) { box in
                     NavigationStack { ItemListView(title: box.title, ids: box.ids) }
                 }
@@ -70,9 +79,11 @@ struct HealthView: View {
                     }
                     .frame(width: 128, height: 128)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(r.toFix == 0 ? "All clear" : "\(r.toFix) login\(r.toFix == 1 ? "" : "s") to fix")
+                        Text(r.toFix == 0 ? (checkedAt == nil ? "No weak or reused logins" : "All clear")
+                                          : "\(r.toFix) login\(r.toFix == 1 ? "" : "s") to fix")
                             .font(.title2.weight(.semibold)).foregroundStyle(r.toFix == 0 ? Ink.text : Ink.amber)
-                        Text(r.toFix == 0 ? "Every login is strong and unique." : "Each fix raises your score.")
+                        Text(r.toFix == 0 ? (checkedAt == nil ? "Not checked for breaches yet." : "Every login is strong and unique.")
+                                          : "Each fix raises your score.")
                             .font(.subheadline).foregroundStyle(Ink.mid)
                         Text("Scored on \(r.total) login\(r.total == 1 ? "" : "s"). Cards and notes aren't scored.").font(.footnote).foregroundStyle(Ink.muted)
                             .padding(.top, 4)
@@ -84,8 +95,9 @@ struct HealthView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 0, trailing: 4))
             }
+            if breachChoice == nil { breachOptIn }
             Section {
-                row("Found in a Breach", "exclamationmark.octagon", r.breached, severe: true)
+                row("Found in a Breach", "exclamationmark.octagon", r.breached, severe: true, unknown: checkedAt == nil)
                 row("Reused", "arrow.triangle.2.circlepath", r.reused.flatMap { $0 })
                 row("Weak", "lock.open", r.weak)
                 row("Older Than 2 Years", "clock", r.old, quiet: true)
@@ -93,8 +105,15 @@ struct HealthView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if checking {
                         BreachProgress(done: breaches.lookupsDone, total: breaches.lookupsTotal, passwords: breaches.passwordsChecked)
+                    } else if let failure = breaches.failure {
+                        Text(failure).foregroundStyle(Ink.amber)
+                        if let checkedAt {
+                            Text("Results shown are from the last completed check at \(checkedAt.formatted(date: .omitted, time: .shortened)).")
+                        }
                     } else if let checkedAt {
                         Text("Breaches last checked at \(checkedAt.formatted(date: .omitted, time: .shortened)).")
+                    } else if breachChoice == false {
+                        Text("Breach checks are off. Tap the refresh button to check now.")
                     }
                     Text("Breach checks send only the first 5 characters of a scrambled fingerprint, never a password.")
                 }
@@ -103,14 +122,14 @@ struct HealthView: View {
         .inkList()
     }
 
-    private func row(_ title: String, _ symbol: String, _ items: [VaultItem], quiet: Bool = false, severe: Bool = false) -> some View {
+    private func row(_ title: String, _ symbol: String, _ items: [VaultItem], quiet: Bool = false, severe: Bool = false, unknown: Bool = false) -> some View {
         let tone = items.isEmpty ? Ink.muted : severe ? Ink.red : quiet ? Ink.mid : Ink.amber
         return Button { if !items.isEmpty { showing = ListBox(title: title, ids: items.map(\.id)) } } label: {
             HStack(spacing: 12) {
                 Image(systemName: symbol).foregroundStyle(tone).frame(width: 24)
                 Text(title).foregroundStyle(Ink.text)
                 Spacer()
-                Text("\(items.count)").monospacedDigit().foregroundStyle(severe && !items.isEmpty ? Ink.amber : tone)
+                Text(unknown && items.isEmpty ? "Not checked" : "\(items.count)").monospacedDigit().foregroundStyle(severe && !items.isEmpty ? Ink.amber : tone)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                     .foregroundStyle(items.isEmpty ? .clear : Ink.muted)
             }
@@ -123,6 +142,31 @@ struct HealthView: View {
     }
 
     private func check() { breaches.check(store.items) }
+
+    private func turnOnAndCheck() {
+        BreachSettings.choice = true; breachChoice = true
+        check()
+    }
+
+    /// Shown once, before anything is sent: what a breach check does and a choice to turn it on.
+    private var breachOptIn: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Check for breached passwords?").font(.headline).foregroundStyle(Ink.text)
+                Text("Vault can look up your passwords in the Have I Been Pwned list of leaked passwords. Only the first 5 characters of a scrambled fingerprint of each password leave your iPhone, never the password. Nothing is checked until you turn this on.")
+                    .font(.subheadline).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 12) {
+                    Button("Turn On Breach Checks", action: turnOnAndCheck)
+                        .buttonStyle(.borderedProminent).tint(Ink.amber).foregroundStyle(Ink.bg)
+                    Button("Not Now") { BreachSettings.choice = false; breachChoice = false }
+                        .buttonStyle(.bordered).tint(Ink.mid)
+                }
+                .padding(.top, 4)
+            }
+            .padding(.vertical, 6)
+            .listRowBackground(Ink.row)
+        }
+    }
 }
 
 /// The score as the icon's dial: the ring fills clockwise to the score, amber while there is work to do.
@@ -296,24 +340,33 @@ struct SettingsView: View {
     @EnvironmentObject var store: VaultStore
     @EnvironmentObject var sync: Sync
     @State private var importing = false
-    @State private var importResult: DashlaneImport.Result?
+    @State private var scanning = false
     @State private var error: String?
     @State private var changing = false
     @State private var confirmErase = false
+    @State private var provingErase = false
     @State private var bio = false
     @State private var lockAfter = VaultStore.autoLockSeconds
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Side by side normally; stacked at the accessibility text sizes so nothing is cut off.
+    private var rowLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(spacing: 14) {
+                    rowLayout {
                         DialMark(lit: Ink.amber, weight: 0.045).frame(width: 52, height: 52)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(store.items.count) item\(store.items.count == 1 ? "" : "s"), sealed").font(.headline).foregroundStyle(Ink.text)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text("ENCRYPTED · " + (lockAfter == 0 ? "LOCKS RIGHT AWAY" : "LOCKS AFTER \(lockShort)")).font(.mono(11, .medium, relativeTo: .footnote)).tracking(1).foregroundStyle(Ink.mid)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Spacer(minLength: 0)
+                        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                     }
                     .accessibilityElement(children: .combine)
                     .listRowBackground(Color.clear)
@@ -328,12 +381,15 @@ struct SettingsView: View {
                             Text("Right away").tag(0); Text("1 minute").tag(60); Text("5 minutes").tag(300); Text("15 minutes").tag(900); Text("1 hour").tag(3600)
                         }
                     } label: {
-                        HStack {
+                        rowLayout {
                             Text("Lock After").foregroundStyle(Ink.text)
-                            Spacer()
-                            Text(lockLabel).foregroundStyle(Ink.mid)
-                            Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Ink.muted)
+                            if !typeSize.isAccessibilitySize { Spacer() }
+                            HStack {
+                                Text(lockLabel).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Ink.muted)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Lock After, \(lockLabel)")
@@ -344,28 +400,19 @@ struct SettingsView: View {
                 }
                 QuickUsernamesSection()
                 SyncSections(sync: sync)
+                BackupSection()
                 Section {
-                    navRow("Import from Dashlane or CSV") { importing = true }
+                    navRow("Import Passwords") { importing = true }
+                    navRow("Scan Authenticator Export") { scanning = true }
                 } header: {
                     Text("Move to Vault")
                 } footer: {
-                    Text("Choose the .zip or .csv file Dashlane made. It is read on this iPhone only. Delete the file afterwards, since it holds your passwords unprotected.")
+                    Text("Choose an export from Dashlane, 1Password, Bitwarden, LastPass, Chrome or Apple Passwords. It is read on this iPhone only. Delete the file afterwards, since it holds your passwords unprotected. To bring codes from Google Authenticator, choose Transfer accounts there and scan its QR code.")
                 }
                 Section {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        Link(destination: url) {
-                            HStack {
-                                Text("Open Settings").foregroundStyle(Ink.text)
-                                Spacer()
-                                Image(systemName: "arrow.up.forward").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
-                            }
-                        }
-                        .listRowBackground(Ink.row)
-                    }
+                    AutoFillStep().listRowBackground(Ink.row)
                 } header: {
                     Text("AutoFill")
-                } footer: {
-                    Text("In Settings, tap General, then AutoFill & Passwords, and turn on Vault.")
                 }
                 Section("About") {
                     info("Items", "\(store.items.count)")
@@ -375,9 +422,16 @@ struct SettingsView: View {
                     if let url = AppLinks.privacy { linkRow("Privacy Policy", url) }
                     if let url = AppLinks.support { linkRow("Help and Support", url) }
                     NavigationLink("Diagnostics") { DiagnosticsView() }.listRowBackground(Ink.row)
+                    NavigationLink { TrashView() } label: {
+                        HStack { Text("Trash"); Spacer(); Text("\(store.trashedItems.count)").foregroundStyle(Ink.muted) }
+                    }
+                    .listRowBackground(Ink.row)
                 }
                 Section {
-                    Button("Erase Vault from This iPhone", role: .destructive) { confirmErase = true }
+                    Button("Erase Vault from This iPhone", role: .destructive) {
+                        // Face ID first, or the master password, so a borrowed unlocked phone cannot erase it.
+                        Task { if await store.confirmOwner(reason: "erase Vault from this iPhone") { confirmErase = true } else { provingErase = true } }
+                    }
                         .frame(maxWidth: .infinity)
                         .listRowBackground(Ink.row)
                 } footer: {
@@ -394,20 +448,11 @@ struct SettingsView: View {
                 do { try store.setBiometrics(v) } catch { self.error = error.localizedDescription; bio = store.hasBiometrics }
             }
             .onChange(of: lockAfter) { _, v in store.setAutoLock(v) }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.zip, .commaSeparatedText, .json, .plainText]) { res in
-                switch res {
-                case .success(let url):
-                    let ok = url.startAccessingSecurityScopedResource()
-                    defer { if ok { url.stopAccessingSecurityScopedResource() } }
-                    do { importResult = try DashlaneImport.read(data: Data(contentsOf: url), filename: url.lastPathComponent); error = nil }
-                    catch { self.error = error.localizedDescription }
-                case .failure(let e): error = e.localizedDescription
-                }
-            }
-            .sheet(item: $importResult) { r in
-                NavigationStack { ImportReview(result: r) { importResult = nil } }
-            }
+            .importFlow(isPresented: $importing, scanning: $scanning)
             .sheet(isPresented: $changing) { NavigationStack { ChangeMasterView() } }
+            .sheet(isPresented: $provingErase) {
+                NavigationStack { EraseProofView { provingErase = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { confirmErase = true } } }
+            }
             .confirmationDialog("Erase every item from this iPhone? This cannot be undone.", isPresented: $confirmErase, titleVisibility: .visible) {
                 if sync.enabled && Sync.configured {
                     Button("Erase and delete synced copy", role: .destructive) {
@@ -484,15 +529,30 @@ struct ImportReview: View {
     let result: DashlaneImport.Result
     var done: () -> Void
 
+    private var plan: ImportPlan { ImportPlan.make(result.items, existing: store.payload.items) }
+
     var body: some View {
+        let plan = plan
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("\(result.items.count) items ready to move").font(.title2.weight(.semibold)).foregroundStyle(Ink.text)
+                    Text(plan.total == 0 ? "Everything is already in Vault" : "\(plan.total) items ready to move").font(.title2.weight(.semibold)).foregroundStyle(Ink.text)
                     Text("Read on this iPhone only from \(result.files.joined(separator: ", ")).").font(.subheadline).foregroundStyle(Ink.mid)
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 4))
+            }
+            Section {
+                line("New", plan.new.count)
+                line("Updated", plan.updated.count)
+                line("Already in Vault, skipped", plan.skipped)
+                if result.skipped > 0 { line("Empty rows, skipped", result.skipped) }
+            } footer: {
+                if plan.differentPassword > 0 {
+                    Text("\(plan.differentPassword) logins have a different password from the one in Vault. Both are kept, so check them in Health afterwards.")
+                } else if !plan.updated.isEmpty {
+                    Text("Updated items only gain what they were missing, such as a one-time code. Passwords in Vault are never replaced.")
+                }
             }
             Section {
                 line("Logins", result.count(.login))
@@ -500,6 +560,8 @@ struct ImportReview: View {
                 line("Secure notes", result.count(.note))
                 line("Cards and bank accounts", result.count(.card) + result.count(.bank))
                 line("IDs and personal info", result.count(.identity) + result.count(.personal))
+            } header: {
+                Text("In this file")
             } footer: {
                 if !result.passkeySites.isEmpty {
                     Text("\(result.passkeySites.count) sites used a passkey that a file cannot carry. Set them up again: \(result.passkeySites.joined(separator: ", ")).")
@@ -507,13 +569,13 @@ struct ImportReview: View {
                 }
             }
             Section {
-                Button("Move \(result.items.count) Items") { store.add(result.items); done() }
+                Button(plan.total == 0 ? "Done" : "Move \(plan.total) Items") { store.apply(plan); done() }
                     .buttonStyle(InkButtonStyle(kind: .primary))
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
         }
         .inkList()
-        .navigationTitle("Move from Dashlane")
+        .navigationTitle(result.source.map { "Move from \($0)" } ?? "Review Import")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: done) } }
     }
@@ -532,8 +594,9 @@ struct ChangeMasterView: View {
     @State private var new = ""
     @State private var confirm = ""
     @State private var error: String?
+    @State private var working = false
 
-    private var valid: Bool { new.count >= 12 && new == confirm && !current.isEmpty }
+    private var valid: Bool { new.count >= 12 && new == confirm && !current.isEmpty && !working }
 
     var body: some View {
         Form {
@@ -546,7 +609,7 @@ struct ChangeMasterView: View {
             } footer: {
                 if let error { Text(error).foregroundStyle(Ink.red) }
                 else if !confirm.isEmpty && new != confirm { Text("The two new passwords don't match yet.") }
-                else { Text("At least 12 characters. Five random words works well.") }
+                else { Text("At least 12 characters. Five random words works well. Chrome linked to this vault will then ask you to scan its QR code once instead of taking the old password.") }
             }
         }
         .inkList()
@@ -556,10 +619,48 @@ struct ChangeMasterView: View {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
                 SaveButton {
-                    do { try store.changeMaster(current: current, new: new); dismiss() } catch { self.error = error.localizedDescription }
+                    working = true; error = nil
+                    Task {
+                        do { try await store.changeMasterAsync(current: current, new: new); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                        working = false
+                    }
                 }
                 .disabled(!valid)
             }
         }
+    }
+}
+
+/// Asks for the master password before Erase when Face ID was not used.
+struct EraseProofView: View {
+    @EnvironmentObject var store: VaultStore
+    @Environment(\.dismiss) private var dismiss
+    let proved: () -> Void
+    @State private var master = ""
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                SecureField("Master password", text: $master).textContentType(.password).listRowBackground(Ink.row)
+                    .onSubmit(check)
+            } footer: {
+                if let error { Text(error).foregroundStyle(Ink.red) }
+                else { Text("Enter your master password to erase Vault from this iPhone.") }
+            }
+            Section {
+                Button("Continue", role: .destructive, action: check).disabled(master.isEmpty).listRowBackground(Ink.row)
+            }
+        }
+        .inkList()
+        .navigationTitle("Confirm It's You")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+    }
+
+    private func check() {
+        do { try store.verifyMaster(master); master = ""; proved() }
+        catch { self.error = error.localizedDescription; master = "" }
     }
 }

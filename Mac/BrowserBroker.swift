@@ -18,6 +18,9 @@ import LocalAuthentication
 /// - search logins by name (names and usernames only)
 /// - save a new login, or update a password after you confirm on the page
 /// - generate a password with your saved generator settings
+/// - wait for an AI fill request (`ai-wait`): when the owner approves an AI assistant's fill_login,
+///   Vault hands Chrome a one-time ticket for one login and one site; Chrome fills it into the open
+///   tab only if that tab is the login's own https site, and reports back only whether it worked.
 /// There is no way to list, export or dump the vault through here.
 @MainActor
 final class BrowserBroker: ObservableObject {
@@ -39,8 +42,17 @@ final class BrowserBroker: ObservableObject {
     private var panel: NSPanel?
     private var decide: ((Bool) -> Void)?
 
+    // AI fill: browsers waiting for work, and tickets handed out but not answered yet.
+    private struct AIWaiter { let id = UUID(); let client: String; let resume: ([String: Any]) -> Void }
+    private struct AITicket { let itemID: UUID; let host: String; let done: ([String: Any]) -> Void }
+    private var aiWaiters: [AIWaiter] = []
+    private var aiTickets: [String: AITicket] = [:]
+    static let aiWaitSeconds: Double = 25
+    static let aiFillSeconds: Double = 20
+
     static var socketPath: String { TestMode.supportDir.appendingPathComponent("browser.sock").path }
-    static let hostName = "com.damediaco.vault"
+    /// A constant, so it is safe to read from any thread (NativeHost.install runs off the main actor).
+    nonisolated static let hostName = "com.damediaco.vault"
 
     init(store: VaultStore) {
         self.store = store
@@ -95,6 +107,11 @@ final class BrowserBroker: ObservableObject {
             }
             return ok(["state": stateName])
         case "lock": store.lock(); return ok(["state": stateName])
+        case "ai-wait": return await aiWait(client: client)
+        case "ai-done":
+            guard let t = req["ticket"], let ticket = aiTickets.removeValue(forKey: t) else { return fail("That request has expired.") }
+            ticket.done(req["ok"] == "1" ? ["ok": true] : ["ok": false, "error": String((req["error"] ?? "Chrome could not fill the login.").prefix(200))])
+            return ok([:])
         default: break
         }
 
@@ -117,15 +134,23 @@ final class BrowserBroker: ObservableObject {
             return ok(["logins": hits.sorted(by: Self.order).prefix(40).map(summary)])
 
         case "fill":
-            guard URLComponents(string: url)?.scheme?.lowercased() == "https" else {
-                return fail("Vault fills saved logins only on secure websites.", code: "denied")
-            }
             guard let id = req["id"].flatMap(UUID.init), let item = store.items.first(where: { $0.id == id }) else {
                 return fail("That login is gone.")
             }
             let sameSite = item.urls.contains { Domain.matches(saved: $0, requested: url) }
-            if !sameSite {
+            let secure = URLComponents(string: url)?.scheme?.lowercased() == "https"
+            if let t = req["ticket"] {
+                // An approved AI fill: only this login, only on its own secure site. No Touch ID fallback.
+                guard let ticket = aiTickets[t], ticket.itemID == id else { return fail("That request has expired.", code: "denied") }
+                guard secure, sameSite else {
+                    return fail("The open Chrome tab is \(Domain.host(from: url) ?? "not a website"), not \(ticket.host).", code: "notab")
+                }
+            } else if !secure && req["purpose"] != "copy" {
+                // Never fill into a page that is not https. (Copying from the popup is not filling.)
+                return fail("Vault fills saved logins only on secure websites.", code: "denied")
+            } else if !(sameSite && secure) {
                 // Filling a login on a site it was not saved for is how phishing works. Ask first.
+                // Copying from the popup on a non-https page or a new tab asks too.
                 let where_ = Domain.host(from: url) ?? "this page"
                 let why = req["purpose"] == "copy" ? "copy your \(item.displayName) password" : "fill your \(item.displayName) login on \(where_)"
                 do { try await confirmPresence(why) }
@@ -139,6 +164,10 @@ final class BrowserBroker: ObservableObject {
         case "code":
             guard let id = req["id"].flatMap(UUID.init), let item = store.items.first(where: { $0.id == id }), let t = TOTP(item.otp) else {
                 return fail("No 2FA code saved for this login.")
+            }
+            // Only for the page's own site, or when you picked it yourself in the Vault popup.
+            guard req["active"] == "true" || req["active"] == "1" || item.urls.contains(where: { Domain.matches(saved: $0, requested: url) }) else {
+                return fail("That 2FA code belongs to another site.", code: "denied")
             }
             return ok(["code": t.code(), "seconds": t.secondsLeft()])
 
@@ -176,6 +205,50 @@ final class BrowserBroker: ObservableObject {
         default:
             return fail("Unknown request.")
         }
+    }
+
+    // MARK: AI fill
+
+    /// Holds a browser's request open until an AI fill is approved, or for 25 seconds.
+    private func aiWait(client: String) async -> [String: Any] {
+        for w in aiWaiters where w.client == client { w.resume(ok(["idle": true])) }   // one wait per browser
+        aiWaiters.removeAll { $0.client == client }
+        return await withCheckedContinuation { cont in
+            let w = AIWaiter(client: client) { cont.resume(returning: $0) }
+            aiWaiters.append(w)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.aiWaitSeconds) { [weak self] in
+                guard let self, let i = self.aiWaiters.firstIndex(where: { $0.id == w.id }) else { return }
+                self.aiWaiters.remove(at: i)
+                w.resume(self.ok(["idle": true]))
+            }
+        }
+    }
+
+    /// Asks a connected Chrome to fill `item` into its open tab. Called by AIBroker after the owner
+    /// approved. Returns only whether it worked: never the password or a one-time code.
+    func aiFill(item: VaultItem, host: String) async -> [String: Any] {
+        guard enabled else { return ["ok": false, "error": "Chrome access is turned off in Vault on this Mac."] }
+        var lastError = "Chrome is not connected to Vault on this Mac. Open Chrome with the Vault extension."
+        let waiting = aiWaiters
+        aiWaiters.removeAll()
+        for (n, w) in waiting.enumerated() {
+            let t = VaultCrypto.randomBytes(18).base64EncodedString()
+            let r: [String: Any] = await withCheckedContinuation { cont in
+                aiTickets[t] = AITicket(itemID: item.id, host: host) { cont.resume(returning: $0) }
+                w.resume(ok(["fill": t, "id": item.id.uuidString, "host": host]))
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.aiFillSeconds) { [weak self] in
+                    self?.aiTickets.removeValue(forKey: t)?.done(["ok": false, "error": "Chrome did not answer in time."])
+                }
+            }
+            aiTickets.removeValue(forKey: t)
+            if (r["ok"] as? Bool) == true {
+                for rest in waiting.dropFirst(n + 1) { rest.resume(ok(["idle": true])) }
+                store.markUsed(item.id)
+                return ["ok": true, "site": host, "filled": true]
+            }
+            lastError = (r["error"] as? String) ?? lastError
+        }
+        return ["ok": false, "error": lastError]
     }
 
     private var stateName: String { store.state == .unlocked ? "unlocked" : store.state == .locked ? "locked" : "empty" }

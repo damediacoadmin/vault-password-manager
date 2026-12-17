@@ -36,7 +36,7 @@ struct GeneratorControls: View {
                     if s == .words { Rectangle().fill(Ink.line).frame(width: 1) }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+            .clipShape(RoundedRectangle(cornerRadius: 6)).controlBorder(6)
             .padding(.bottom, 6)
             if options.style == .characters {
                 stepper("Length", $options.length, 8...64)

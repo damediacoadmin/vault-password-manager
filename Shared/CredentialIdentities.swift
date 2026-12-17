@@ -43,6 +43,7 @@ enum CredentialIdentities {
 
     /// Moves a just-used login to the front of the QuickType bar on its site.
     static func bump(_ it: VaultItem) {
+        if TestMode.isOn { return }
         let store = ASCredentialIdentityStore.shared
         let rank = Int(Date().timeIntervalSince1970 / 60)
         let hosts = Array(Set(it.urls.compactMap(Domain.host(from:))))
@@ -55,5 +56,8 @@ enum CredentialIdentities {
         store.getState { s in if s.isEnabled { store.saveCredentialIdentities(ids) { _, _ in } } }
     }
 
-    static func clear() { ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in } }
+    static func clear() {
+        if TestMode.isOn { return }   // tests never touch the system's list
+        ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in }
+    }
 }

@@ -1,8 +1,10 @@
 import Foundation
 import Compression
 
-/// Reads a Dashlane export (the .zip of CSV files, a single CSV, or the older JSON export)
-/// entirely in memory and turns it into vault items. Nothing is written to disk.
+/// Reads an export from Dashlane (the .zip of CSV files, a single CSV, or the older JSON export),
+/// 1Password, Bitwarden (CSV or unencrypted JSON), LastPass, Chrome, Apple Passwords, or a Google
+/// Authenticator transfer link, entirely in memory, and turns it into vault items. Nothing is written
+/// to disk. The other formats live in Importers.swift.
 enum DashlaneImport {
     struct Result: Identifiable {
         let id = UUID()
@@ -10,17 +12,20 @@ enum DashlaneImport {
         var files: [String] = []
         var passkeySites: [String] = []
         var skipped = 0
+        /// The app the file came from, when Vault could tell.
+        var source: String?
 
         func count(_ k: ItemKind) -> Int { items.filter { $0.kind == k }.count }
         var otpCount: Int { items.filter { !$0.otp.isEmpty }.count }
     }
 
     enum ImportError: LocalizedError {
-        case unreadable, nothingFound
+        case unreadable, nothingFound, encrypted
         var errorDescription: String? {
             switch self {
-            case .unreadable: return "This file is not a Dashlane export Vault can read."
+            case .unreadable: return "This file is not an export Vault can read."
             case .nothingFound: return "No items were found in this file."
+            case .encrypted: return "This export is encrypted. Export again as unencrypted JSON or CSV."
             }
         }
     }
@@ -40,7 +45,11 @@ enum DashlaneImport {
                 try parseJSON(d, into: &r)
             } else {
                 guard let text = String(data: d, encoding: .utf8) ?? String(data: d, encoding: .isoLatin1) else { continue }
-                parseCSV(text, name: base.lowercased(), into: &r)
+                if text.range(of: "otpauth-migration://", options: .caseInsensitive) != nil {
+                    try parseMigration(text, into: &r); r.source = Source.authenticator.rawValue
+                } else {
+                    parseCSV(text, name: base.lowercased(), into: &r)
+                }
             }
             r.files.append(base)
         }
@@ -53,6 +62,17 @@ enum DashlaneImport {
     static func parseCSV(_ text: String, name: String, into r: inout Result) {
         let rows = CSV.parse(text)
         guard let header = rows.first?.map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) else { return }
+        let src = source(header: header)
+        if src != .dashlane {
+            r.source = src.rawValue
+            for row in rows.dropFirst() where row.contains(where: { !$0.isEmpty }) {
+                var rec = [String: String]()
+                for (i, h) in header.enumerated() where i < row.count { rec[h] = row[i] }
+                if let item = foreignItem(src, rec) { r.items.append(item) } else { r.skipped += 1 }
+            }
+            return
+        }
+        r.source = r.source ?? Source.dashlane.rawValue
         let kind = detect(name: name, header: header)
         for row in rows.dropFirst() where row.contains(where: { !$0.isEmpty }) {
             var rec = [String: String]()
@@ -125,6 +145,11 @@ enum DashlaneImport {
 
     static func parseJSON(_ d: Data, into r: inout Result) throws {
         guard let obj = try? JSONSerialization.jsonObject(with: d) else { throw ImportError.unreadable }
+        if let top = obj as? [String: Any], isBitwardenJSON(top) {
+            r.source = Source.bitwarden.rawValue
+            return try parseBitwarden(top, into: &r)
+        }
+        r.source = Source.dashlane.rawValue
         func strings(_ any: Any) -> [String: String] {
             guard let dict = any as? [String: Any] else { return [:] }
             var out = [String: String]()

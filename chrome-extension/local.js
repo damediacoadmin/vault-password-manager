@@ -54,6 +54,57 @@ async function unwrapWithMaster(envelopeB64, master) {
   try { return await open(unb64(env.passwordWrap), await aesKey(bits), "pw"); } finally { bits.fill(0); }
 }
 
+// Removes the master-password wrap, keeping the recovery wrap that sync uploads. After this only a
+// new QR link (which brings the current wrap) turns master-password unlock back on.
+function withoutPasswordWrap(envelopeB64) {
+  const env = JSON.parse(dec.decode(unb64(envelopeB64)));
+  delete env.passwordWrap; delete env.iterations;
+  return b64(enc.encode(JSON.stringify(env)));
+}
+async function dropPasswordUnlock(why) {
+  const ph = await linked();
+  if (ph?.envelope) await setLinked({ ...ph, envelope: withoutPasswordWrap(ph.envelope), passwordOff: why });
+}
+
+// ---------- wrong master password tries ----------
+// Kept on disk so closing Chrome does not reset it. Five free tries, then a wait that grows
+// (30 s, 1 min, 5 min, then 15 min). After 10 wrong tries in a row the master-password wrap is
+// removed and only a QR unlock from the iPhone works. Counted BEFORE the slow password check.
+const FREE_TRIES = 5, DROP_AFTER = 10, WAITS = [30, 60, 300, 900];
+export const waitAfter = (n) => (n < FREE_TRIES ? 0 : WAITS[Math.min(n - FREE_TRIES, WAITS.length - 1)] * 1000);
+const pretty = (ms) => { const s = Math.ceil(ms / 1000); return s < 60 ? `${s} seconds` : `${Math.ceil(s / 60)} minute${s > 60 ? "s" : ""}`; };
+const failure = (code, error) => Object.assign(new Error(error), { code });
+let masterQueue = Promise.resolve();
+
+function tryMaster(master) {
+  const run = masterQueue.then(async () => {
+    const ph = await linked();
+    const f = (await chrome.storage.local.get("pwFails")).pwFails || { n: 0, at: 0 };
+    const left = f.at + waitAfter(f.n) - Date.now();
+    if (left > 0) throw failure("wait", `Too many wrong tries. Try again in ${pretty(left)}, or unlock with your iPhone's QR code.`);
+    await chrome.storage.local.set({ pwFails: { n: f.n + 1, at: Date.now() } });
+    let raw;
+    try { raw = await unwrapWithMaster(ph.envelope, master); }
+    catch (e) {
+      if (/Link Chrome again/.test(e.message)) {
+        await chrome.storage.local.set({ pwFails: f });   // not a guess: there was nothing to check
+        throw failure("relink", ph.passwordOff === "changed"
+          ? "Your master password was changed. Scan the QR code with your iPhone to unlock Chrome."
+          : ph.passwordOff === "tries" ? "Too many wrong tries. Scan the QR code with your iPhone to unlock Chrome." : e.message);
+      }
+      if (f.n + 1 >= DROP_AFTER) {
+        await dropPasswordUnlock("tries");
+        throw failure("relink", "Too many wrong tries. Master-password unlock is off in Chrome until you scan the QR code with your iPhone.");
+      }
+      throw failure("wrong", "Wrong master password.");
+    }
+    await chrome.storage.local.set({ pwFails: { n: 0, at: 0 } });
+    return raw;
+  });
+  masterQueue = run.catch(() => {});
+  return run;
+}
+
 function recoveryEnvelope(envelopeB64) {
   const { version, salt, recoveryWrap } = JSON.parse(dec.decode(unb64(envelopeB64)));
   if (version !== 1 || !salt || !recoveryWrap) throw new Error("The local key envelope is missing.");
@@ -117,11 +168,22 @@ async function pull(force) {
     const { version, payload: sealedB64 } = await r.json();
     const remote = await checkedRemote(ph, version, sealedB64);
     payload = payload ? merge(payload, remote) : remote;
-    await setLinked({ ...ph, version, sealed: sealedB64, syncPinned: remote.syncRevision === version, syncedAt: Date.now() });
+    await setLinked({ ...ph, ...masterStamp(ph, remote), version, sealed: sealedB64, syncPinned: remote.syncRevision === version, syncedAt: Date.now() });
     lastPull = Date.now();
     if (!ph.seenAt || Date.now() - ph.seenAt > 6 * 3600 * 1000) await touchDevice();
   })().finally(() => { pulling = null; });
   return pulling;
+}
+
+// The apps stamp the vault when the master password is changed or reset. A newer stamp than the one
+// seen when Chrome was linked means the master-password wrap Chrome holds is the OLD password: drop it.
+function masterStamp(ph, remote) {
+  const stamp = remote.masterChanged ?? null;
+  if (ph.adoptStamp || !("masterStamp" in ph)) return { masterStamp: stamp, adoptStamp: false };
+  if (stamp !== null && (ph.masterStamp === null || stamp > ph.masterStamp)) {
+    return { masterStamp: stamp, envelope: withoutPasswordWrap(ph.envelope), passwordOff: "changed" };
+  }
+  return {};
 }
 
 async function checkedRemote(ph, version, sealedB64) {
@@ -160,20 +222,35 @@ async function push() {
       await setLinked({ ...ph, version: c.version, sealed: c.payload, syncPinned: remote.syncRevision === c.version });
       continue;
     }
+    if (r.status === 413) throw new Error("Your vault is too large to sync. Remove large notes, then try again.");
     throw new Error("Could not save to the sync server.");
   }
   throw new Error("Could not save, try again.");
 }
 
 // Same rules as the apps: newest change wins per item, deletions are remembered.
-function merge(a, b) {
+export function merge(a, b) {
   const out = { ...a };
   const tomb = { ...(a.deleted || {}) };
   for (const [k, v] of Object.entries(b.deleted || {})) tomb[k] = Math.max(tomb[k] ?? -Infinity, v);
+  const oldest = Date.now() / 1000 - 180 * 86400;   // deletion markers are kept 180 days, as in the apps
+  for (const k of Object.keys(tomb)) if (tomb[k] <= oldest) delete tomb[k];
   const byId = new Map();
   for (const it of [...a.items, ...b.items]) { const cur = byId.get(it.id); if (!cur || it.modified > cur.modified) byId.set(it.id, it); }
+  // "Last used" is not an edit: keep the latest from either side. Old passwords: at most 20 per item.
+  for (const it of [...a.items, ...b.items]) {
+    const cur = byId.get(it.id);
+    if (it.lastUsed != null && (cur.lastUsed == null || it.lastUsed > cur.lastUsed)) byId.set(it.id, { ...cur, lastUsed: it.lastUsed });
+  }
+  for (const [id, it] of byId) if ((it.history || []).length > 20) byId.set(id, { ...it, history: it.history.slice(0, 20) });
   out.items = [...byId.values()].filter((it) => !(it.id in tomb) || tomb[it.id] < it.modified).sort((x, y) => x.created - y.created);
+  // Items in the Trash for more than 30 days are deleted for good, as in the apps.
+  const trashLimit = Date.now() / 1000 - 30 * 86400;
+  for (const it of out.items.filter((i) => i.trashed != null && i.trashed < trashLimit)) tomb[it.id] = Math.max(Date.now() / 1000, it.modified);
+  out.items = out.items.filter((i) => !(i.trashed != null && i.trashed < trashLimit));
   out.deleted = Object.keys(tomb).length ? tomb : undefined;
+  if ((b.masterChanged ?? -Infinity) > (a.masterChanged ?? -Infinity)) out.masterChanged = b.masterChanged;
+  if ((b.aiEnabledChanged ?? -Infinity) > (a.aiEnabledChanged ?? -Infinity)) { out.aiEnabled = b.aiEnabled; out.aiEnabledChanged = b.aiEnabledChanged; }
   if ((b.quickUsernamesChanged ?? -Infinity) > (a.quickUsernamesChanged ?? -Infinity)) { out.quickUsernames = b.quickUsernames; out.quickUsernamesChanged = b.quickUsernamesChanged; }
   const devs = new Map();
   for (const d of [...(a.devices || []), ...(b.devices || [])]) { const c = devs.get(d.id); if (!c || d.lastSeen > c.lastSeen) devs.set(d.id, d); }
@@ -245,9 +322,10 @@ export async function linkConfirm(code) {
   const ph = old.phone;
   const raw = unb64(pending.key);
   try {
+    // A new link brings the current master-password wrap: adopt the vault's stamp on the first pull.
     if (!ph || ph.id !== pending.id) await setLinked({ id: pending.id, deviceId: crypto.randomUUID().toUpperCase(),
-      version: 0, sealed: "", envelope: pending.envelope, from: pending.from });
-    else await setLinked({ ...ph, envelope: pending.envelope });
+      version: 0, sealed: "", envelope: pending.envelope, from: pending.from, adoptStamp: true });
+    else await setLinked({ ...ph, envelope: pending.envelope, adoptStamp: true, passwordOff: undefined });
     await unlockWith(raw);
     await chrome.storage.local.set({ mode: "phone" });
     await chrome.storage.session.remove("pendingLink");
@@ -298,7 +376,9 @@ function displayName(it) {
   return first.charAt(0).toUpperCase() + first.slice(1);
 }
 const siteName = (h) => { const f = base(h).split(".")[0]; return f.charAt(0).toUpperCase() + f.slice(1); };
-const logins = () => payload.items.filter((i) => i.kind === "login");
+// Items in the Trash (moved there in the apps) are never offered, filled or updated.
+const live = (p) => p.items.filter((i) => !i.trashed);
+const logins = () => live(payload).filter((i) => i.kind === "login");
 const loginsFor = (u) => logins().filter((i) => i.urls.some((s) => matches(s, u)));
 const order = (a, b) => (a.favorite !== b.favorite ? (a.favorite ? -1 : 1) : (b.lastUsed || 0) - (a.lastUsed || 0));
 const summary = (it) => ({ id: it.id, title: displayName(it), username: it.username, host: it.urls.map(host).find(Boolean) || "", totp: !!parseOTP(it.otp), favorite: !!it.favorite });
@@ -318,14 +398,21 @@ export async function command(cmd, req) {
   if (cmd === "generate") return { ok: true, password: await generate(req) };
   if (cmd === "unlock") {
     if (!req.master) return { ok: false, code: "locked" };
+    if (!ph.envelope) return { ok: false, code: "relink", error: "Link Chrome again to enable master-password unlock." };
+    let raw;
+    try { raw = await tryMaster(req.master); }
+    catch (e) { return { ok: false, code: e.code || "wrong", error: e.message }; }
     try {
-      if (!ph.envelope) return { ok: false, code: "relink", error: "Link Chrome again to enable master-password unlock." };
-      await unlockWith(await unwrapWithMaster(ph.envelope, req.master));
+      await unlockWith(raw);
+      // The first sync after unlocking may show the master password was changed elsewhere.
+      if ((await linked()).passwordOff === "changed") {
+        await lock();
+        return { ok: false, code: "relink", error: "Your master password was changed. Scan the QR code with your iPhone to unlock Chrome." };
+      }
       return { ok: true, state: "unlocked" };
     } catch (e) {
       if (/Link Chrome again/.test(e.message)) return { ok: false, code: "relink", error: e.message };
-      if (/different|sync|rollback|iPhone/i.test(e.message)) return { ok: false, code: "error", error: e.message };
-      return { ok: false, code: "wrong", error: "Wrong master password." };
+      return { ok: false, code: "error", error: e.message };
     }
   }
   let p;
@@ -349,24 +436,27 @@ export async function command(cmd, req) {
       return { ok: true, logins: hits.sort(order).slice(0, 40).map(summary) };
     }
     case "fill": {
-      if (!String(url).toLowerCase().startsWith("https://")) return { ok: false, error: "Vault fills saved logins only on secure websites." };
-      const it = p.items.find((i) => i.id === req.id);
+      const secure = String(url).toLowerCase().startsWith("https://");
+      // Never fill into a page that is not https. Copying from the popup is not filling.
+      if (!secure && req.purpose !== "copy") return { ok: false, error: "Vault fills saved logins only on secure websites." };
+      const it = live(p).find((i) => i.id === req.id);
       if (!it) return { ok: false, error: "That login is gone." };
-      if (!it.urls.some((s) => matches(s, url))) {
-        // A login saved for a different site: ask for the master password first (phishing guard).
+      if (!secure || !it.urls.some((s) => matches(s, url))) {
+        // A login saved for a different site, or a page that is not https (a new tab included):
+        // ask for the master password first (phishing guard).
         if (!req.master) return { ok: false, code: "confirm", error: "Enter your master password to use this login here." };
-        try { const raw = await unwrapWithMaster(ph.envelope, req.master); if (b64(raw) !== b64(keyRaw)) throw 0; }
-        catch (e) { return /Link Chrome again/.test(e.message)
-          ? { ok: false, code: "relink", error: e.message }
-          : { ok: false, code: "denied", error: "Wrong master password." }; }
+        try { const raw = await tryMaster(req.master); if (b64(raw) !== b64(keyRaw)) throw failure("denied", "Wrong master password."); }
+        catch (e) { return { ok: false, code: e.code === "wrong" ? "denied" : e.code || "denied", error: e.message }; }
       }
       const out = { ok: true, username: it.username, password: it.password };
       const t = parseOTP(it.otp); if (t) Object.assign(out, await totp(t));
       return out;
     }
     case "code": {
-      const it = p.items.find((i) => i.id === req.id), t = it && parseOTP(it.otp);
+      const it = live(p).find((i) => i.id === req.id), t = it && parseOTP(it.otp);
       if (!t) return { ok: false, error: "No 2FA code saved for this login." };
+      // Only for the page's own site, or when you picked it yourself in the Vault popup.
+      if (req.active !== true && !it.urls.some((s) => matches(s, url))) return { ok: false, code: "denied", error: "That 2FA code belongs to another site." };
       return { ok: true, ...(await totp(t)) };
     }
     case "check": {
@@ -380,10 +470,10 @@ export async function command(cmd, req) {
     case "save": {
       const h = host(url), now = Date.now() / 1000, pw = req.password || "";
       if (!h || !pw) return { ok: false, error: "Nothing to save." };
-      let it = req.id && p.items.find((i) => i.id === req.id);
+      let it = req.id && live(p).find((i) => i.id === req.id);
       if (it) {
         if (!it.urls.some((s) => matches(s, h))) return { ok: false, error: "That login belongs to another site." };
-        if (it.password !== pw) { it.history = [{ password: it.password, changed: it.passwordChanged }, ...(it.history || [])]; it.password = pw; it.passwordChanged = now; }
+        if (it.password !== pw) { it.history = [{ password: it.password, changed: it.passwordChanged }, ...(it.history || [])].slice(0, 20); it.password = pw; it.passwordChanged = now; }
         it.modified = now;
       } else {
         it = { id: crypto.randomUUID().toUpperCase(), kind: "login", title: String(req.title || siteName(h)).trim().slice(0, 80) || siteName(h),

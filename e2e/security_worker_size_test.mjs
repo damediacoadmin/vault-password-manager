@@ -7,7 +7,7 @@ const id = randomBytes(16).toString("hex");
 const channel = randomBytes(16).toString("hex");
 const stream = (s) => new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(s)); c.close(); } });
 
-const huge = JSON.stringify({ version: 0, payload: "a".repeat(8 * 1024 * 1024), envelope: "x" });
+const huge = JSON.stringify({ version: 0, payload: "a".repeat(6 * 1024 * 1024), envelope: "x" });
 const vault = await fetch(`${root}/v/${id}`, {
   method: "PUT", duplex: "half", headers: { authorization: `Bearer ${"f".repeat(64)}`, "content-type": "application/json" }, body: stream(huge),
 });
@@ -19,7 +19,7 @@ const link = await fetch(`${root}/link/${channel}`, {
 });
 console.log(`chunked link PUT: ${link.status}`);
 
-assert.equal(vault.status, 413, "vault body beyond 8 MiB must be refused");
+assert.equal(vault.status, 413, "vault body beyond 6 MiB must be refused");
 assert.equal(link.status, 413, "link body beyond 4 KiB must be refused");
 
 const token = "a".repeat(64);

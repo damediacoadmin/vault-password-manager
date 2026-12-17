@@ -11,7 +11,7 @@ struct InkSwitchStyle: ToggleStyle {
                 configuration.label.frame(maxWidth: .infinity, alignment: .leading)
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                     Capsule().fill(configuration.isOn ? Ink.amber : Ink.bg)
-                        .overlay(Capsule().stroke(configuration.isOn ? Ink.amber : Ink.muted.opacity(0.6), lineWidth: 1))
+                        .overlay(Capsule().stroke(configuration.isOn ? Ink.amber : Ink.control, lineWidth: 1))
                     Circle().fill(configuration.isOn ? Ink.text : Ink.mid)
                         .frame(width: 22, height: 22).padding(4)
                 }
@@ -33,8 +33,19 @@ struct InkSegmented<T: Hashable>: View {
     let options: [T]
     let title: (T) -> String
     @Namespace private var ns
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // At the accessibility text sizes the choices keep their full names and scroll sideways.
+        if typeSize.isAccessibilitySize {
+            ScrollView(.horizontal, showsIndicators: false) { row(fill: false) }
+                .scrollClipDisabled()
+        } else {
+            row(fill: true)
+        }
+    }
+
+    private func row(fill: Bool) -> some View {
         HStack(spacing: 0) {
             ForEach(options, id: \.self) { o in
                 let on = o == selection
@@ -42,8 +53,10 @@ struct InkSegmented<T: Hashable>: View {
                     Text(title(o))
                         .font(.subheadline.weight(on ? .semibold : .regular))
                         .foregroundStyle(on ? Ink.amber : Ink.mid)
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .lineLimit(1).minimumScaleFactor(fill ? 0.8 : 1)
+                        .fixedSize(horizontal: !fill, vertical: false)
+                        .padding(.horizontal, fill ? 0 : 14)
+                        .frame(maxWidth: fill ? .infinity : nil, minHeight: 36)
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Ink.amberFill)

@@ -1,0 +1,8 @@
+{"encrypted":false,"folders":[{"id":"f1","name":"Banking"}],"items":[
+{"type":1,"name":"Example Bank","notes":null,"favorite":true,"folderId":"f1","fields":[{"name":"Member number","value":"998877","type":1}],
+ "login":{"username":"sam","password":"bank-pass-2","totp":null,"uris":[{"match":null,"uri":"https://bank.example.com"}]}},
+{"type":2,"name":"Alarm","notes":"code 2468","favorite":false,"folderId":null,"secureNote":{"type":0}},
+{"type":3,"name":"Travel card","favorite":false,"folderId":null,"card":{"cardholderName":"Sam Doe","brand":"Visa","number":"4111111111111111","expMonth":"4","expYear":"2030","code":"123"}},
+{"type":4,"name":"Passport","favorite":false,"folderId":null,"identity":{"firstName":"Sam","lastName":"Doe","passportNumber":"X1234567"}},
+{"type":1,"name":"Empty","login":{"username":null,"password":null,"uris":[]}}
+]}

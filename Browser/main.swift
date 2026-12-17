@@ -55,7 +55,8 @@ func send(_ obj: [String: Any]) {
 /// Opens Vault in the background when it is not running, then waits up to 6 seconds for it.
 func askVault(_ req: [String: String]) -> [String: Any] {
     let first = askVaultOnce(req)
-    guard first["code"] as? String == "offline", !testMode else { return first }
+    // Waiting for AI fill requests must never start Vault: only a real request does.
+    guard first["code"] as? String == "offline", !testMode, req["cmd"] != "ai-wait" else { return first }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
     p.arguments = ["-g", "-b", "com.damediaco.vault.mac"]
@@ -111,9 +112,10 @@ while true {
     }
     req["rid"] = nil
     req["chrome"] = (fromChrome || testMode) ? "1" : "0"
+    let request = req   // a fixed copy for the worker thread
     // Each request runs on its own thread so a pairing card does not block a fill.
     Thread.detachNewThread {
-        var reply = askVault(req)
+        var reply = askVault(request)
         reply["rid"] = rid
         send(reply)
     }

@@ -393,7 +393,7 @@ struct JoinVaultView: View {
             Group { if secure { SecureField("", text: text) } else { TextField("", text: text) } }
                 .textFieldStyle(.plain).font(.mono(16)).foregroundStyle(Ink.text).autocorrectionDisabled()
                 .padding(.horizontal, 14).frame(height: 48)
-                .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Ink.line))
+                .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).controlBorder(6)
         }
     }
 

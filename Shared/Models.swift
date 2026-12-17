@@ -65,13 +65,36 @@ struct VaultItem: Codable, Identifiable, Hashable {
     var lastUsed: Date?
     var history: [PasswordChange] = []
     var passkeys: [Passkey]? = nil
+    /// When it was moved to the Trash. Trashed items are hidden everywhere except the Trash and are
+    /// deleted for good after `VaultItem.trashDays`. Optional, so vaults saved before the Trash still open.
+    var trashed: Date? = nil
 
+    static let trashDays: Double = 30
+
+    /// A labelled value: the built-in card and ID fields, and custom fields you name yourself on any
+    /// item. A secret one stays hidden until revealed and is copied with the expiring clipboard.
     struct Field: Codable, Hashable, Identifiable {
         var id: UUID = UUID()
         var label: String
         var value: String
         var secret: Bool = false
+
+        init(id: UUID = UUID(), label: String, value: String, secret: Bool = false) {
+            self.id = id; self.label = label; self.value = value; self.secret = secret
+        }
+
+        /// Older or hand-made payloads may leave out the id or the secret flag.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+            label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+            value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
+            secret = try c.decodeIfPresent(Bool.self, forKey: .secret) ?? false
+        }
     }
+
+    /// Old passwords kept per item.
+    static let historyLimit = 20
 
     var primaryHost: String? { urls.compactMap(Domain.host(from:)).first }
 
@@ -113,9 +136,38 @@ struct VaultItem: Codable, Identifiable, Hashable {
     mutating func setPassword(_ new: String) {
         guard new != password else { return }
         if !password.isEmpty { history.insert(PasswordChange(password: password, changed: passwordChanged), at: 0) }
+        if history.count > Self.historyLimit { history.removeLast(history.count - Self.historyLimit) }
         password = new
         passwordChanged = Date()
         modified = Date()
+    }
+
+    /// Websites, in order (the first is the primary one shown and edited first).
+    var websiteURLs: [String] { urls.filter { !$0.hasPrefix("app:") } }
+    /// App links ("app:<App ID>") saved by AutoFill for app sign-ins. Edited separately, never dropped by a website edit.
+    var appURLs: [String] { urls.filter { $0.hasPrefix("app:") } }
+
+    /// The full URL list after an edit: websites first, then app links, trimmed, without blanks or repeats.
+    static func combinedURLs(websites: [String], apps: [String]) -> [String] {
+        var seen = Set<String>(), out = [String]()
+        for raw in websites + apps {
+            let u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !u.isEmpty, !(u.hasPrefix("app:") && u.count == 4), seen.insert(u.lowercased()).inserted else { continue }
+            out.append(u)
+        }
+        return out
+    }
+}
+
+/// One editable row in the website list of an edit form.
+struct EditableURL: Identifiable, Hashable {
+    var id = UUID()
+    var text: String
+
+    /// Rows for an item's websites, with one empty row when it has none so there is always a field to type in.
+    static func rows(for item: VaultItem) -> [EditableURL] {
+        let sites = item.websiteURLs.map { EditableURL(text: $0) }
+        return sites.isEmpty ? [EditableURL(text: "")] : sites
     }
 }
 
@@ -127,12 +179,15 @@ struct AIEvent: Codable, Identifiable, Hashable {
     var site: String
     var reason: String
     var result: Result
+    var revealed: Bool? = nil     // true when the password was handed over as text (read mode)
 
     var resultText: String {
+        let shown = revealed == true && (result == .allowedOnce || result == .allowedWindow)
+        if shown { return "Password shown" }
         switch result {
         case .waiting: return "Waiting"
         case .allowedOnce: return "Allowed once"
-        case .allowedWindow: return "15 minutes"
+        case .allowedWindow: return "Site, few minutes"
         case .denied: return "Denied by you"
         case .blocked: return "Blocked"
         case .notFound: return "No match"
@@ -147,7 +202,10 @@ struct VaultPayload: Codable {
     var syncRevision: Int? = nil      // authenticated server version inside the sealed payload
     var items: [VaultItem] = []
     var aiLog: [AIEvent] = []
-    var aiEnabled: Bool = true
+    var aiEnabled: Bool = false           // AI access is opt-in; set on the Mac, shown everywhere
+    var aiEnabledChanged: Date? = nil     // when it last changed, so the newest choice syncs
+    var masterChanged: Date? = nil        // last master password change or reset on any device; a linked
+                                          // Chrome then drops its master-password unlock until linked again
     var autoLockSeconds: Int = 60
     var deleted: [String: Date]? = nil      // tombstones so deletions sync
     var devices: [SyncedDevice]? = nil     // devices that share this vault
@@ -190,5 +248,59 @@ enum Domain {
         if request.contains("://"), URLComponents(string: request)?.scheme?.lowercased() != "https" { return false }
         guard let s = host(from: saved), let r = host(from: requested) else { return false }
         return r == s || r.hasSuffix("." + s)
+    }
+}
+
+extension VaultItem {
+    /// False when there is nothing worth saving: no name, login details, websites, code, notes,
+    /// field values or passkeys.
+    var hasContent: Bool {
+        let filled = { (s: String) in !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return filled(title) || filled(username) || filled(password) || urls.contains(where: filled) || filled(otp)
+            || filled(notes) || fields.contains { filled($0.value) } || !(passkeys ?? []).isEmpty
+    }
+
+    /// What an edit screen would save, with the password, websites and app links kept apart while editing.
+    /// Comparing the draft of the edited copy with the draft of the original tells whether anything changed.
+    static func editDraft(_ item: VaultItem, password: String, websites: [String], apps: [String]) -> VaultItem {
+        var it = item
+        if it.kind == .login {
+            it.password = password
+            it.urls = combinedURLs(websites: websites, apps: apps)
+        }
+        it.fields = it.fields.filter { !$0.value.isEmpty }
+        return it
+    }
+
+    static func editDraft(_ item: VaultItem) -> VaultItem {
+        editDraft(item, password: item.password, websites: EditableURL.rows(for: item).map(\.text), apps: item.appURLs)
+    }
+}
+
+extension VaultItem {
+    /// Reads items saved by any earlier version (and by the Chrome extension): every key except the id
+    /// may be missing and takes its default. Keys this version does not know are ignored on read.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decodeIfPresent(ItemKind.self, forKey: .kind) ?? .login
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        urls = try c.decodeIfPresent([String].self, forKey: .urls) ?? []
+        otp = try c.decodeIfPresent(String.self, forKey: .otp) ?? ""
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        fields = try c.decodeIfPresent([Field].self, forKey: .fields) ?? []
+        collection = try c.decodeIfPresent(String.self, forKey: .collection) ?? ""
+        favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        aiAllowed = try c.decodeIfPresent(Bool.self, forKey: .aiAllowed) ?? true
+        created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date(timeIntervalSince1970: 0)
+        modified = try c.decodeIfPresent(Date.self, forKey: .modified) ?? created
+        passwordChanged = try c.decodeIfPresent(Date.self, forKey: .passwordChanged) ?? modified
+        lastUsed = try c.decodeIfPresent(Date.self, forKey: .lastUsed)
+        history = try c.decodeIfPresent([PasswordChange].self, forKey: .history) ?? []
+        passkeys = try c.decodeIfPresent([Passkey].self, forKey: .passkeys)
+        trashed = try c.decodeIfPresent(Date.self, forKey: .trashed)
     }
 }

@@ -33,3 +33,23 @@ Chrome local storage. The decrypted key stays in Chrome session storage while un
 - The site address always comes from Chrome, never from the page. The login list is drawn in
   an extension frame the page cannot read.
 - No list, export or dump command exists.
+- In iPhone mode, five wrong master passwords are free, then Chrome waits 30 seconds, 1, 5 and
+  15 minutes between tries. After 10 wrong tries in a row master-password unlock turns off until
+  you scan the QR code again. Changing your master password on the iPhone or Mac does the same,
+  so the old password never unlocks Chrome.
+- 2FA codes are given only for the page's own site, or when you pick one in the Vault popup.
+  Copying from the popup on a new tab, or on a page that is not https, asks first; filling is
+  https only.
+- Copied passwords and codes are cleared from the clipboard 60 seconds later, even with the
+  popup closed (an alarm, and a hidden offscreen page that empties the clipboard).
+- Login boxes inside open shadow roots (web components) are found and filled.
+- Items in the Trash are never listed or filled. When Chrome merges the synced vault it keeps the
+  Trash, and items trashed more than 30 days ago are deleted for good, the same as the apps.
+- Custom fields on an item, and anything else Chrome does not use, are kept as they are when it
+  saves or merges. Filling sends only the user name, password and 2FA code, never a custom field.
+
+## Permissions
+`nativeMessaging` (the Mac app), `storage`, `clipboardWrite` (copy), `idle` (lock when the Mac
+locks), `alarms` and `offscreen` (clear the clipboard after 60 seconds). The extension has no `tabs`
+or `clipboardRead` permission: the page address comes from each page's own frame, and the clipboard
+is emptied after 60 seconds whatever it holds, since it cannot be read.

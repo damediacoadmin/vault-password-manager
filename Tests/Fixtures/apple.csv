@@ -1,0 +1,2 @@
+Title,URL,Username,Password,Notes,OTPAuth
+cloud.example.com (sam),https://cloud.example.com/,sam,cloud-pass-6,,otpauth://totp/Cloud:sam?secret=JBSWY3DPEHPK3PXP&issuer=Cloud

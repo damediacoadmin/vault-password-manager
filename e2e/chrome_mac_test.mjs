@@ -75,7 +75,14 @@ try {
   const bar = page.frameLocator('iframe[src*="savebar.html"]');
   await bar.locator("#title", { hasText: "Save your" }).waitFor({ timeout: 8000 });
   check("offers to save after sign-up", (await bar.locator("#user").inputValue()) === "new@example.com");
-  await bar.locator("#save").click(); await sleep(600);
+  // Saving while Vault is locked fails: the bar stays with the error, and a retry after unlocking works.
+  await pop.click("footer button.caps"); await pop.waitForSelector("text=Unlock with Touch ID");
+  await bar.locator("#save").click(); await sleep(800);
+  check("a failed save keeps the bar and says why", (await page.locator('iframe[src*="savebar.html"]').count()) === 1
+    && /locked/i.test(await bar.locator("#title").textContent()) && (await bar.locator("#save").textContent()) === "Try again");
+  await pop.click("text=Unlock with Touch ID"); await pop.waitForSelector("nav", { timeout: 10000 });
+  await bar.locator("#save").click(); await sleep(800);
+  check("retry saves and closes the bar", (await page.locator('iframe[src*="savebar.html"]').count()) === 0);
   await page.goto(site("login.html")); await page.click("#u");
   await row(page, "new@example.com").waitFor({ timeout: 8000 }).then(() => check("new login saved to Vault", true), () => check("new login saved to Vault", false));
   await page.keyboard.press("Escape");
@@ -102,6 +109,13 @@ try {
   await page.goto(site("login.html", "other.test")); await page.click("#u");
   await row(page, "Other site").waitFor({ timeout: 8000 });
   check("other site gets only its own login", (await menu(page).locator(".row .t").allTextContents()).length === 1);
+
+  // Login boxes inside an open shadow root (web components). Example work has the password updated above.
+  await page.goto(site("shadow.html")); await page.click("#u");
+  await row(page, "Example work").waitFor({ timeout: 8000 }).then(() => check("finds login boxes inside a shadow root", true), () => check("finds login boxes inside a shadow root", false));
+  await row(page, "Example work").click().catch(() => {});
+  await page.waitForFunction(() => document.querySelector("login-box").shadowRoot.querySelector("#p").value.length > 0, null, { timeout: 3000 }).catch(() => {});
+  check("fills login boxes inside a shadow root", (await page.inputValue("#u")) === "work@example.com" && (await page.inputValue("#p")) === "brand-New-Secret-42", `${await page.inputValue("#u")} / ${(await page.inputValue("#p")).length}`);
 
   await pop.reload(); await pop.waitForSelector("nav");
   await pop.click("nav >> text=Search"); await pop.fill("main input.field", "example"); await sleep(500);

@@ -6,6 +6,18 @@ import AppKit
 enum TestSeed {
     @MainActor static func run(_ store: VaultStore) {
         guard TestMode.isOn else { return }
+        let clip = ProcessInfo.processInfo.environment
+        if let s = clip["VAULT_TEST_CLIP_SECONDS"].flatMap(Double.init) { Clipboard.clearAfter = s }
+        switch clip["VAULT_TEST_CLIPBOARD"] {   // the private test clipboard, never yours
+        case "copy": Clipboard.copy("synthetic-clip-secret"); exit(0)   // like the AutoFill extension: copy, then quit
+        case "other": Clipboard.board.clearContents(); Clipboard.board.setString("synthetic-user-copy", forType: .string); exit(0)
+        case "read":
+            let b = Clipboard.board
+            print("CLIP \(b.string(forType: .string).map { $0.isEmpty ? "EMPTY" : $0 } ?? "EMPTY") concealed=\(b.types?.contains(Clipboard.concealed) == true)")
+            fflush(stdout); exit(0)
+        case "release": Clipboard.board.releaseGlobally(); exit(0)
+        default: break
+        }
         if ProcessInfo.processInfo.environment["VAULT_TEST_CLEANUP"] == "1" {
             store.eraseEverything()
             for k in ["browserPairs", "genOptions", "lockout", "afTrace"] { VaultKeychain.delete(k) }
