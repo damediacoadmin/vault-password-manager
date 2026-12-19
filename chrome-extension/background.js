@@ -270,6 +270,10 @@ async function handleUI(msg, sender) {
     case "link-start": return Local.linkStart();
     case "link-poll": return Local.linkPoll();
     case "link-confirm": return Local.linkConfirm(msg.code || "");
+    case "link2-start": return Local.link2Start(msg.name || "Chrome");
+    case "link2-poll": return Local.link2Poll();
+    case "link2-match": return Local.link2Match();
+    case "link2-cancel": return Local.link2Cancel();
     case "unlink": return Local.unlink();
     case "use-mac": await chrome.storage.local.set({ mode: "mac" }); aiListen(true); return { ok: true };
     case "pair-code": { const id = await identity(); return { ok: true, code: await pairCode(id.client, id.key) }; }

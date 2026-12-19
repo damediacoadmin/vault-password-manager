@@ -347,6 +347,7 @@ struct SettingsView: View {
     @State private var provingErase = false
     @State private var bio = false
     @State private var lockAfter = VaultStore.autoLockSeconds
+    @StateObject private var syncScreens = SyncScreens()
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Side by side normally; stacked at the accessibility text sizes so nothing is cut off.
@@ -399,7 +400,7 @@ struct SettingsView: View {
                         .listRowBackground(Ink.row)
                 }
                 QuickUsernamesSection()
-                SyncSections(sync: sync)
+                SyncSections(sync: sync, screens: syncScreens)
                 BackupSection()
                 Section {
                     navRow("Import Passwords") { importing = true }
@@ -449,6 +450,7 @@ struct SettingsView: View {
             }
             .onChange(of: lockAfter) { _, v in store.setAutoLock(v) }
             .importFlow(isPresented: $importing, scanning: $scanning)
+            .syncScreens(syncScreens, sync: sync)
             .sheet(isPresented: $changing) { NavigationStack { ChangeMasterView() } }
             .sheet(isPresented: $provingErase) {
                 NavigationStack { EraseProofView { provingErase = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { confirmErase = true } } }

@@ -99,8 +99,8 @@ struct SyncPanel: View {
                     Button { linkingChrome = true } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Link Chrome").font(.plex(15)).foregroundStyle(Ink.text)
-                                Text("Scan the QR code in the Vault Chrome extension").font(.plex(12)).foregroundStyle(Ink.muted)
+                                Text("Link a Mac or Browser").font(.plex(15)).foregroundStyle(Ink.text)
+                                Text("Scan the QR code on your Mac or in the Vault Chrome extension").font(.plex(12)).foregroundStyle(Ink.muted)
                             }
                             Spacer(); Text("›").foregroundStyle(Ink.muted)
                         }
@@ -156,10 +156,16 @@ struct SyncPanel: View {
         } message: {
             Text("Sync turns off and your other devices stop syncing. Your items stay on this device. To sync again later, rotate the vault key first.")
         }
-        .sheet(isPresented: $joining) { JoinVaultView(sync: sync) { joining = false } }
+        .sheet(isPresented: $joining) {
+            #if VAULT_MAC_APP
+            MacLinkView(sync: sync) { joining = false }
+            #else
+            JoinVaultView(sync: sync) { joining = false }
+            #endif
+        }
         .sheet(isPresented: $rotating) { RotateVaultView(sync: sync) { rotating = false } }
         #if os(iOS) && VAULT_APP
-        .fullScreenCover(isPresented: $linkingChrome) { LinkChromeView(sync: sync) { linkingChrome = false } }
+        .fullScreenCover(isPresented: $linkingChrome) { LinkChromeView(sync: sync, flow: LinkFlow()) { linkingChrome = false } }
         #endif
     }
 
@@ -174,16 +180,97 @@ struct SyncPanel: View {
 }
 
 #if os(iOS)
+/// State of one Link a Mac or Browser attempt. Lives in SyncScreens, outside the List, so nothing
+/// that redraws Settings can reset it.
+@MainActor final class LinkFlow: ObservableObject {
+    @Published var request: ChromeLink.Request?
+    @Published var macRequest: DeviceLink.Request?
+    @Published var working = false
+    @Published var browserCode = ""
+    @Published var confirmationCode: String?
+    @Published var error: String?
+    /// Mac link: the match number both screens show, once the handshake is done.
+    @Published var number: String?
+    @Published var sentToMac = false
+    var sender: DeviceLink.Sender?
+    private var handshake: Task<Void, Never>?
+
+    /// Right after a Mac's QR code is scanned: say hello and get the match number. Nothing secret is sent.
+    func startMac(_ r: DeviceLink.Request, deviceName: String) {
+        macRequest = r; error = nil; number = nil
+        do { sender = try DeviceLink.Sender(request: r) } catch { self.error = DeviceLink.LinkError.bad.localizedDescription; return }
+        let s = sender
+        handshake = Task { @MainActor in
+            do {
+                LinkTrace.add("Saying hello to the Mac")
+                let n = try await s!.handshake(deviceName: deviceName)
+                guard sender === s else { return }
+                LinkTrace.add("Showing match number")
+                number = n
+            } catch is CancellationError {
+            } catch {
+                LinkTrace.add("Hello failed: \(error.localizedDescription)")
+                if sender === s { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    func cancel() { handshake?.cancel(); handshake = nil; sender?.cancel(); sender = nil }
+    deinit { handshake?.cancel() }
+}
+
+/// What the Sync rows in Settings have open. The rows only set these; the sheets, cover and dialog are
+/// attached to the Settings form itself (syncScreens), never to a List section or row. A presentation
+/// attached to a Section is applied to its rows, and List can rebuild a row while its cover is up,
+/// which closed the scanner on its own and dropped the screen that should follow a scan.
+@MainActor final class SyncScreens: ObservableObject {
+    @Published var joining = false
+    @Published var rotating = false
+    @Published var linking = false { didSet { if linking && !oldValue { link = LinkFlow() }; if !linking && oldValue { link.cancel() } } }
+    @Published var confirmDelete = false
+    @Published var deleting = false
+    @Published var deleteNote: String?
+    private(set) var link = LinkFlow()
+}
+
+extension View {
+    func syncScreens(_ screens: SyncScreens, sync: Sync) -> some View { modifier(SyncScreensModifier(screens: screens, sync: sync)) }
+}
+
+private struct SyncScreensModifier: ViewModifier {
+    @ObservedObject var screens: SyncScreens
+    @ObservedObject var sync: Sync
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("Delete the synced copy from the server?", isPresented: $screens.confirmDelete, titleVisibility: .visible) {
+                Button("Delete synced copy", role: .destructive) {
+                    screens.deleting = true; screens.deleteNote = nil
+                    Task {
+                        do { try await sync.deleteServerCopy(); screens.deleteNote = "Synced copy deleted. Sync is off. Your items are still on this device." }
+                        catch { screens.deleteNote = error.localizedDescription }
+                        screens.deleting = false
+                    }
+                }
+            } message: {
+                Text("Sync turns off and your other devices stop syncing. Your items stay on this device. To sync again later, rotate the vault key first.")
+            }
+            .sheet(isPresented: $screens.joining) { JoinVaultView(sync: sync) { screens.joining = false } }
+            .sheet(isPresented: $screens.rotating) { RotateVaultView(sync: sync) { screens.rotating = false } }
+            #if VAULT_APP
+            .fullScreenCover(isPresented: $screens.linking, onDismiss: { LinkTrace.add("Link screen closed") }) {
+                LinkChromeView(sync: sync, flow: screens.link) { screens.linking = false }
+            }
+            #endif
+    }
+}
+
 /// iPhone Settings version of SyncPanel, as native form sections. Same actions and confirmations.
 struct SyncSections: View {
     @EnvironmentObject var store: VaultStore
     @ObservedObject var sync: Sync
-    @State private var joining = false
-    @State private var linkingChrome = false
-    @State private var rotating = false
-    @State private var confirmDelete = false
-    @State private var deleting = false
-    @State private var deleteNote: String?
+    /// Presented from the Settings form with .syncScreens, not from these sections.
+    @ObservedObject var screens: SyncScreens
 
     var body: some View {
         Section {
@@ -222,40 +309,32 @@ struct SyncSections: View {
         }
         Section("Devices and Keys") {
             #if VAULT_APP
-            navRow("Link Chrome", "Scan the QR code in the Vault Chrome extension") { linkingChrome = true }
+            navRow("Link a Mac or Browser", "Scan the QR code on your Mac or in the Vault Chrome extension") { LinkTrace.start("Link a Mac or Browser opened"); screens.linking = true }
             #endif
-            navRow("Join a Vault from Another Device", nil) { joining = true }
-            navRow("Rotate Vault Key and Recovery Code", "Disconnects old devices and replaces the saved recovery code") { rotating = true }
+            navRow("Join a Vault from Another Device", nil) { screens.joining = true }
+            navRow("Rotate Vault Key and Recovery Code", "Disconnects old devices and replaces the saved recovery code") { screens.rotating = true }
             if sync.enabled && Sync.configured {
-                Button { confirmDelete = true } label: {
+                Button { screens.confirmDelete = true } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(deleting ? "Deleting Synced Copy..." : "Delete Synced Copy").foregroundStyle(Ink.red)
+                        Text(screens.deleting ? "Deleting Synced Copy..." : "Delete Synced Copy").foregroundStyle(Ink.red)
                         Text("Removes your encrypted vault from the sync server").font(.footnote).foregroundStyle(Ink.muted)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).disabled(deleting)
+                .buttonStyle(.plain).disabled(screens.deleting)
                 .listRowBackground(Ink.row)
             }
-            if let deleteNote { Text(deleteNote).font(.footnote).foregroundStyle(Ink.mid).listRowBackground(Ink.row) }
-        }
-        .confirmationDialog("Delete the synced copy from the server?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete synced copy", role: .destructive) {
-                deleting = true; deleteNote = nil
-                Task {
-                    do { try await sync.deleteServerCopy(); deleteNote = "Synced copy deleted. Sync is off. Your items are still on this device." }
-                    catch { deleteNote = error.localizedDescription }
-                    deleting = false
+            if let deleteNote = screens.deleteNote { Text(deleteNote).font(.footnote).foregroundStyle(Ink.mid).listRowBackground(Ink.row) }
+            #if VAULT_APP
+            if !LinkTrace.lines.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Last scan or link attempt (steps only, no codes or passwords)").font(.footnote).foregroundStyle(Ink.muted)
+                    Text(LinkTrace.lines.joined(separator: "\n")).font(.mono(11)).foregroundStyle(Ink.mid).textSelection(.enabled)
                 }
+                .listRowBackground(Ink.row)
             }
-        } message: {
-            Text("Sync turns off and your other devices stop syncing. Your items stay on this device. To sync again later, rotate the vault key first.")
+            #endif
         }
-        .sheet(isPresented: $joining) { JoinVaultView(sync: sync) { joining = false } }
-        .sheet(isPresented: $rotating) { RotateVaultView(sync: sync) { rotating = false } }
-        #if VAULT_APP
-        .fullScreenCover(isPresented: $linkingChrome) { LinkChromeView(sync: sync) { linkingChrome = false } }
-        #endif
     }
 
     private func navRow(_ title: String, _ detail: String?, action: @escaping () -> Void) -> some View {
@@ -379,7 +458,9 @@ struct JoinVaultView: View {
         #if os(iOS) && VAULT_APP
         .fullScreenCover(isPresented: $scanning) {
             QRScannerView(title: "Scan sync QR code", hint: "On your other device, open Vault Settings and turn on Sync to show its QR code.",
-                          accept: { JoinLink.code(from: $0) != nil }) { s in
+                          accept: { JoinLink.code(from: $0) != nil },
+                          explain: { DeviceLink.parse($0) != nil || ChromeLink.parse($0) != nil
+                              ? "That is a link code from a Mac or Chrome. Close this, then in Settings choose Link a Mac or Browser." : nil }) { s in
                 scanning = false
                 if let s, let c = JoinLink.code(from: s) { code = c }
             }
@@ -452,77 +533,188 @@ struct AutoFillTraceView: View {
 #if os(iOS) && VAULT_APP
 import LocalAuthentication
 
-/// Scan the QR code the Chrome extension shows, confirm with Face ID, and hand Chrome the key.
+/// Scan the QR code shown by a Mac setting up Vault or by the Vault Chrome extension.
+/// Mac: both screens show the same match number; after They Match and Face ID the vault is sealed to
+/// the Mac. Nothing is typed. Chrome: type the check code from the popup, then the popup takes the
+/// confirmation code shown here.
 struct LinkChromeView: View {
     @EnvironmentObject var store: VaultStore
     @ObservedObject var sync: Sync
+    /// Owned by the Settings screen, so a redraw of Settings (a sync finishing, the step log) can never
+    /// reset what was scanned.
+    @ObservedObject var flow: LinkFlow
     var done: () -> Void
-    @State private var request: ChromeLink.Request?
-    @State private var working = false
-    @State private var browserCode = ""
-    @State private var confirmationCode: String?
-    @State private var error: String?
 
     var body: some View {
-        if let request {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack { Eyebrow("Link Chrome"); Spacer(); CapsButton("Close", color: Ink.text, action: done) }
-                Spacer()
-                Text(confirmationCode == nil ? "Link Chrome to your vault?" : "Confirm in Chrome")
-                    .font(.plex(30, .semibold, relativeTo: .largeTitle)).foregroundStyle(Ink.text)
-                Text(confirmationCode == nil
-                     ? "Chrome gets its own end-to-end encrypted copy of your logins and keeps it in sync. The sync server never sees your passwords."
-                     : "Type this code into the Vault popup in Chrome. Chrome will not link until you enter it there.")
-                    .font(.plex(16)).foregroundStyle(Ink.mid).padding(.top, 10).fixedSize(horizontal: false, vertical: true)
-                if let confirmationCode {
-                    Text(confirmationCode).font(.mono(32, .medium)).foregroundStyle(Ink.amber)
-                        .tracking(3).padding(.top, 20).accessibilityLabel("Chrome confirmation code \(confirmationCode)")
-                } else {
-                    Text("Type the check code shown beside the QR in the Vault Chrome extension popup. Never use a code shown by a website.")
-                        .font(.plex(14)).foregroundStyle(Ink.amber).padding(.top, 14).fixedSize(horizontal: false, vertical: true)
-                    TextField("Code from Chrome", text: $browserCode)
-                        .textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("Check code shown in Vault Chrome extension")
-                        .padding(.top, 16)
-                }
-                if let error { Text(error).font(.plex(14)).foregroundStyle(Ink.red).padding(.top, 12) }
-                Spacer()
-                if confirmationCode != nil {
-                    Button("Done", action: done).buttonStyle(InkButtonStyle(kind: .primary, height: 52))
-                } else {
-                    Button(working ? "Linking..." : "Link with \(VaultCrypto.biometryName())") { link(request) }
-                        .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(working || browserCode.filter(\.isHexDigit).count != 16)
-                    Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary, height: 52)).padding(.top, 10)
-                }
-            }
-            .padding(16)
-            .background(Ink.bg.ignoresSafeArea())
-            .preferredColorScheme(.dark)
+        if let m = flow.macRequest {
+            macView(m)
+        } else if flow.request != nil {
+            chromeView
         } else {
-            QRScannerView(title: "Scan Chrome's QR code",
-                          hint: "In Chrome, click the Vault button, then Link with iPhone. Point the camera at the code.",
-                          accept: { ChromeLink.parse($0) != nil }) { s in
-                if let s, let r = ChromeLink.parse(s) { request = r } else { done() }
+            QRScannerView(title: "Scan the QR code",
+                          hint: "On your Mac, choose Link with iPhone. In Chrome, click the Vault button, then Link with iPhone. Point the camera at the code.",
+                          accept: { ChromeLink.parse($0) != nil || DeviceLink.parse($0) != nil },
+                          explain: { s in
+                              if JoinLink.code(from: s) != nil { return "That is a sync code. On your Mac, choose Link with iPhone to show a link code." }
+                              if s.lowercased().hasPrefix(DeviceLink.oldPrefix) { return "That Mac has an older Vault. Update Vault on the Mac, then scan again." }
+                              if s.lowercased().hasPrefix(DeviceLink.prefix) { return "This Mac code did not read cleanly. On the Mac, click Start Again, then scan the new code." }
+                              return nil
+                          },
+                          alternative: nil) { s in
+                if let s, let r = DeviceLink.parse(s) { LinkTrace.add(r.kind == .chrome ? "Chrome code accepted" : "Mac code accepted"); flow.startMac(r, deviceName: UIDevice.current.name) }
+                else if let s, let r = ChromeLink.parse(s) { LinkTrace.add("Chrome code accepted"); flow.request = r }
+                else { done() }
             }
         }
     }
 
-    private func link(_ r: ChromeLink.Request) {
-        guard browserCode.uppercased().filter(\.isHexDigit) == ChromeLink.browserCode(r).filter(\.isHexDigit)
-        else { error = ChromeLink.LinkError.browserCode.localizedDescription; return }
-        working = true; error = nil
+    // MARK: Mac
+
+    private func macView(_ m: DeviceLink.Request) -> some View {
+        let chrome = m.kind == .chrome
+        let other = chrome ? "Chrome" : "your Mac"
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack { Eyebrow(chrome ? "Link Chrome" : "Link a Mac"); Spacer(); CapsButton("Close", color: Ink.text, action: done) }
+            Spacer()
+            Text(flow.sentToMac ? (chrome ? "Finish in Chrome" : "Finish on your Mac") : (chrome ? "Link Chrome?" : "Link \"\(m.name)\"?"))
+                .font(.plex(30, .semibold, relativeTo: .largeTitle)).foregroundStyle(Ink.text)
+                .fixedSize(horizontal: false, vertical: true)
+            if let n = flow.number {
+                Text(flow.sentToMac ? (chrome ? "Click They Match in the Vault popup in Chrome. Chrome then unlocks with your master password."
+                                              : "Click They Match on your Mac. It unlocks with your master password and Touch ID.")
+                                    : "Check that \(other) shows the same number.")
+                    .font(.plex(16)).foregroundStyle(Ink.mid).padding(.top, 10).fixedSize(horizontal: false, vertical: true)
+                Text(n).font(.mono(44, .medium)).tracking(4).foregroundStyle(Ink.amber).padding(.top, 20)
+                    .accessibilityLabel("Match number \(n)").accessibilityIdentifier("matchNumber")
+                if !flow.sentToMac {
+                    Text("Only tap They Match if the numbers are the same. If they differ, tap Cancel.")
+                        .font(.plex(14)).foregroundStyle(Ink.muted).padding(.top, 14).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if flow.error == nil {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Connecting to \(other)").font(.plex(16)).foregroundStyle(Ink.mid)
+                }
+                .padding(.top, 14)
+            }
+            if let error = flow.error {
+                Text(error).font(.plex(14)).foregroundStyle(Ink.red).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("linkError")
+            }
+            Spacer()
+            if flow.sentToMac {
+                Button("Done", action: done).buttonStyle(InkButtonStyle(kind: .primary, height: 52))
+            } else {
+                if flow.number != nil {
+                    Button(flow.working ? "Linking..." : "They Match, Link with \(VaultCrypto.biometryName())") { linkMac() }
+                        .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(flow.working)
+                }
+                Button("Cancel") { flow.cancel(); done() }.buttonStyle(InkButtonStyle(kind: .secondary, height: 52)).padding(.top, 10)
+            }
+        }
+        .padding(16)
+        .background(Ink.bg.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+    }
+
+    private func authenticate(_ reason: String) async throws {
+        let ctx = LAContext()
+        let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+            ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
+        guard try await ctx.evaluatePolicy(policy, localizedReason: reason) else { throw VaultError.cancelled }
+    }
+
+    /// Makes sure the Mac will find the vault on the sync server. Waits out a sync already running and
+    /// tries twice. Enough if the server already holds this vault, even when the last sync did not finish.
+    private func vaultOnServer() async throws {
+        if !sync.enabled { LinkTrace.add("Turning on sync"); sync.setEnabled(true) }
+        for attempt in 0..<2 {
+            await sync.syncAndWait()
+            LinkTrace.add("Sync try \(attempt + 1): \(sync.status)")
+            if sync.state == .synced { return }
+            if let k = store.syncKey, (try? await Sync.getRemote(id: Sync.vaultID(k), token: Sync.token(k))) != nil {
+                LinkTrace.add("Vault already on the server"); return
+            }
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        throw DeviceLink.LinkError.notSynced(sync.status)
+    }
+
+    private func linkMac() {
+        guard let sender = flow.sender else { return }
+        flow.working = true; flow.error = nil
         Task {
             do {
-                let ctx = LAContext()
-                let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-                    ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication
-                guard try await ctx.evaluatePolicy(policy, localizedReason: "link Chrome to your vault") else { throw VaultError.cancelled }
-                await sync.syncNow()
-                confirmationCode = try await ChromeLink.send(r, browserCode: browserCode, store: store, deviceName: "iPhone")
-            } catch VaultError.cancelled {
-            } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel {
-            } catch { self.error = error.localizedDescription }
-            working = false
+                try await authenticate(flow.macRequest?.kind == .chrome ? "link Chrome to your vault" : "link your Mac to your vault")
+                LinkTrace.add("Face ID passed")
+                try await vaultOnServer()
+                try await sender.send(store: store, deviceName: UIDevice.current.name)
+                LinkTrace.add(flow.macRequest?.kind == .chrome ? "Sent to Chrome" : "Sent to the Mac")
+                flow.sentToMac = true
+            } catch VaultError.cancelled { LinkTrace.add("Face ID cancelled")
+            } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel { LinkTrace.add("Face ID cancelled")
+            } catch { LinkTrace.add("Link failed: \(error.localizedDescription)"); flow.error = error.localizedDescription }
+            flow.working = false
+        }
+    }
+
+    // MARK: Chrome
+
+    private var chromeView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack { Eyebrow("Link Chrome"); Spacer(); CapsButton("Close", color: Ink.text, action: done) }
+            Spacer()
+            Text(flow.confirmationCode == nil ? "Link Chrome to your vault?" : "Confirm in Chrome")
+                .font(.plex(30, .semibold, relativeTo: .largeTitle)).foregroundStyle(Ink.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(flow.confirmationCode != nil
+                 ? "Type this code into the Vault popup in Chrome. Chrome will not link until you enter it there."
+                 : "Chrome gets its own end-to-end encrypted copy of your logins and keeps it in sync. The sync server never sees your passwords.")
+                .font(.plex(16)).foregroundStyle(Ink.mid).padding(.top, 10).fixedSize(horizontal: false, vertical: true)
+            if let confirmationCode = flow.confirmationCode {
+                Text(confirmationCode).font(.mono(32, .medium)).foregroundStyle(Ink.amber)
+                    .tracking(3).padding(.top, 20).accessibilityLabel("Confirmation code \(confirmationCode)")
+            } else {
+                Text("Type the check code shown beside the QR in the Vault Chrome extension popup. Never use a code shown by a website.")
+                    .font(.plex(14)).foregroundStyle(Ink.amber).padding(.top, 14).fixedSize(horizontal: false, vertical: true)
+                TextField("Code from Chrome", text: $flow.browserCode)
+                    .textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Check code shown in Vault Chrome extension")
+                    .padding(.top, 16)
+                Text("\(flow.browserCode.filter(\.isHexDigit).count) of 16 characters. Dashes are optional.")
+                    .font(.plex(13)).foregroundStyle(Ink.muted).padding(.top, 6)
+            }
+            if let error = flow.error { Text(error).font(.plex(14)).foregroundStyle(Ink.red).padding(.top, 12) }
+            Spacer()
+            if flow.confirmationCode != nil {
+                Button("Done", action: done).buttonStyle(InkButtonStyle(kind: .primary, height: 52))
+            } else {
+                Button(flow.working ? "Linking..." : "Link with \(VaultCrypto.biometryName())") { linkChrome() }
+                    .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(flow.working || flow.browserCode.filter(\.isHexDigit).count != 16)
+                Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary, height: 52)).padding(.top, 10)
+            }
+        }
+        .padding(16)
+        .background(Ink.bg.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+    }
+
+    private func linkChrome() {
+        guard let r = flow.request else { return }
+        guard flow.browserCode.uppercased().filter(\.isHexDigit) == ChromeLink.browserCode(r).filter(\.isHexDigit) else {
+            LinkTrace.add("Check code did not match")
+            flow.error = ChromeLink.LinkError.browserCode.localizedDescription; return
+        }
+        flow.working = true; flow.error = nil
+        Task {
+            do {
+                try await authenticate("link Chrome to your vault")
+                await sync.syncAndWait()
+                flow.confirmationCode = try await ChromeLink.send(r, browserCode: flow.browserCode, store: store, deviceName: "iPhone")
+            } catch VaultError.cancelled { LinkTrace.add("Face ID cancelled")
+            } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel { LinkTrace.add("Face ID cancelled")
+            } catch { LinkTrace.add("Link failed: \(error.localizedDescription)"); flow.error = error.localizedDescription }
+            flow.working = false
         }
     }
 }

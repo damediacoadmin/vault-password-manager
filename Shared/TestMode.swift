@@ -12,11 +12,19 @@ enum TestMode {
         #endif
     }()
 
+    /// Optional second test namespace (VAULT_TEST_SLOT=b), so two test copies of the app can run side by
+    /// side as two separate devices. Letters and digits only, at most 8. Empty outside test mode.
+    static let slot: String = {
+        guard isOn, let s = ProcessInfo.processInfo.environment["VAULT_TEST_SLOT"], !s.isEmpty, s.count <= 8,
+              s.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return "" }
+        return s
+    }()
+
     #if os(macOS)
     /// Folder that holds Vault's private sockets.
     static var supportDir: URL {
         let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Vault", isDirectory: true)
-        let dir = isOn ? base.appendingPathComponent("Test", isDirectory: true) : base
+        let dir = isOn ? base.appendingPathComponent(slot.isEmpty ? "Test" : "Test-" + slot, isDirectory: true) : base
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return dir
     }

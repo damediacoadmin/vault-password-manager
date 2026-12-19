@@ -40,17 +40,65 @@ function connect(note) {
     note ? h("p", { class: "muted", style: "margin:12px 0 0;font-size:12px" }, note) : null)));
 }
 
-// Shows the QR code and waits for the iPhone to answer through the sync server.
+// Shows the QR code. The iPhone scans it, both show the same 6-digit number, and the user clicks
+// They Match here and approves with Face ID on the iPhone. Nothing is typed.
 async function qrScreen(purpose) {
+  setState(purpose === "unlock" ? "Locked" : "Linking");
+  clearTimers();
+  await send({ type: "link2-cancel" });
+  const box = h("div", { class: "qr", role: "img", "aria-label": "QR code to scan with Vault on your iPhone" });
+  const number = h("p", { hidden: true, style: "margin:14px 0 0;color:var(--amber);font:600 34px/1.1 \"Plex Mono\", ui-monospace, monospace;letter-spacing:4px", "aria-label": "Match number" });
+  const note = h("p", { class: "mid", style: "margin:12px 0 0;font-size:13px", "aria-live": "polite" }, "Waiting for your iPhone…");
+  const match = h("button", { class: "btn primary", hidden: true, style: "margin-top:12px" }, "They Match");
+  const back = h("button", { class: "btn", style: "margin-top:8px", onclick: async () => { clearTimers(); await send({ type: "link2-cancel" }); start(); } }, "Cancel");
+  const other = h("button", { class: "caps plain", style: "margin-top:14px", onclick: async () => { clearTimers(); await send({ type: "link2-cancel" }); typedQrScreen(purpose); } }, "Other ways to link");
+  const title = h("h1", {}, purpose === "unlock" ? "Unlock with iPhone" : "Scan with your iPhone");
+  const intro = h("p", {}, "On your iPhone open Vault, go to Settings, tap Link a Mac or Browser, and scan this code. Nothing to type.");
+  app.replaceChildren(h("main", {}, h("div", { class: "hero" }, title, intro, box, number, note, match, back, other)));
+  const r = await send({ type: "link2-start", name: browserName() });
+  if (!r.ok) { note.textContent = r.error || "Could not make a code."; note.className = "red"; return; }
+  drawQR(box, r.text);
+  match.onclick = async () => {
+    match.disabled = true;
+    await send({ type: "link2-match" });
+    note.textContent = "Now tap They Match on your iPhone and use Face ID.";
+  };
+  let busy = false;
+  timers.push(setInterval(async () => {
+    if (busy) return; busy = true;
+    const p = await send({ type: "link2-poll" });
+    busy = false;
+    if (p.ok) { clearTimers(); currentMode = "phone"; tab = "site"; return main(); }
+    if (p.code === "connected") { box.hidden = true; other.hidden = true; note.textContent = `Connecting to ${p.from || "your iPhone"}…`; return; }
+    if (p.code === "compare" || p.code === "waitingForPhone") {
+      box.hidden = true; other.hidden = true;
+      title.textContent = `Linking from ${p.from || "iPhone"}`;
+      intro.textContent = "Check that your iPhone shows the same number. Click They Match only if it does. Nothing is saved in Chrome until you do.";
+      number.hidden = false; number.textContent = p.number;
+      if (p.code === "compare") { match.hidden = false; if (!match.disabled) note.textContent = ""; }
+      else { match.hidden = true; note.textContent = "Now tap They Match on your iPhone and use Face ID."; }
+      return;
+    }
+    if (p.code === "expired") { clearTimers(); return qrScreen(purpose); }
+    if (p.code === "error") {
+      clearTimers(); match.hidden = true; number.hidden = true;
+      note.textContent = p.error; note.className = "red"; back.textContent = "Try again"; back.onclick = () => qrScreen(purpose);
+    }
+  }, 1000));
+}
+
+// The older typed-code link, under Other ways to link: a 16-character check code typed on the
+// iPhone, then the iPhone's 8-digit code typed here.
+async function typedQrScreen(purpose) {
   setState(purpose === "unlock" ? "Locked" : "Linking");
   clearTimers();
   const box = h("div", { class: "qr", role: "img", "aria-label": "QR code to scan with Vault on your iPhone" });
   const browserCode = h("p", { class: "mid", style: "margin:10px 0 0;font-size:15px", "aria-label": "Chrome check code" });
   const note = h("p", { class: "mid", style: "margin:12px 0 0;font-size:13px", "aria-live": "polite" }, "Waiting for your iPhone…");
-  const back = h("button", { class: "btn", style: "margin-top:12px", onclick: () => { clearTimers(); start(); } }, "Back");
+  const back = h("button", { class: "btn", style: "margin-top:12px", onclick: () => { clearTimers(); qrScreen(purpose); } }, "Back");
   app.replaceChildren(h("main", {}, h("div", { class: "hero" },
-    h("h1", {}, purpose === "unlock" ? "Unlock with iPhone" : "Scan with your iPhone"),
-    h("p", {}, "On your iPhone open Vault, go to Settings, tap Link Chrome, and scan this code."),
+    h("h1", {}, "Link with typed codes"),
+    h("p", {}, "On your iPhone open Vault, go to Settings, tap Link a Mac or Browser, and scan this code."),
     box, browserCode, note, back)));
   const r = await send({ type: "link-start" });
   if (!r.ok) { note.textContent = r.error || "Could not make a code."; note.className = "red"; return; }
@@ -77,14 +125,14 @@ async function qrScreen(purpose) {
         note.textContent = result.error || "Could not confirm. Scan a new QR code.";
         note.className = "red";
         back.textContent = "Scan a new QR code";
-        back.onclick = () => qrScreen(purpose);
+        back.onclick = () => typedQrScreen(purpose);
       };
       note.after(code, confirm);
       code.focus();
       return;
     }
-    if (p.code === "expired") { clearTimers(); return qrScreen(purpose); }
-    if (p.code === "error") { clearTimers(); note.textContent = p.error; note.className = "red"; back.textContent = "Try again"; back.onclick = () => qrScreen(purpose); }
+    if (p.code === "expired") { clearTimers(); return typedQrScreen(purpose); }
+    if (p.code === "error") { clearTimers(); note.textContent = p.error; note.className = "red"; back.textContent = "Try again"; back.onclick = () => typedQrScreen(purpose); }
   }, 1500));
 }
 
@@ -119,7 +167,7 @@ async function macPair() {
 
 function browserName() {
   const brand = navigator.userAgentData?.brands?.find((b) => /Chrome/.test(b.brand))?.brand || "Chrome";
-  return `${brand} on this Mac`;
+  return `${brand} on this Mac`.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 40);
 }
 
 function locked() {

@@ -59,3 +59,4 @@ button { cursor: pointer; }
   padding: 8px 12px; border-radius: 6px; font: 500 11px/1 "Plex Mono", monospace; letter-spacing: .08em; text-transform: uppercase; color: var(--text);
   opacity: 0; transition: opacity .15s; pointer-events: none; }
 .toast.show { opacity: 1; }
+[hidden] { display: none !important; }

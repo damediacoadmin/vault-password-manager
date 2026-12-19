@@ -33,7 +33,7 @@ URL and any host other than loopback). The scripts pass it to the app as `VAULT_
 The iOS unit tests need the same worker and URL: run them with `TEST_RUNNER_VAULT_TEST_MODE=1` and
 `TEST_RUNNER_VAULT_TEST_SYNC_URL=http://127.0.0.1:8787/vault-sync/v/` set for `xcodebuild test`.
 The local security regressions `security_envelope_test.mjs`, `security_link_hijack_test.mjs`,
-`security_link_roundtrip_test.mjs`, `security_native_join_test.mjs`,
+`security_link_roundtrip_test.mjs`, `security_native_join_test.mjs`, `security_mac_link_test.mjs` (Mac QR linking, run as two test devices with `VAULT_TEST_SLOT`), `security_chrome_scan_link_test.mjs` (Chrome scan-only linking against the Swift sender),
 `security_worker_size_test.mjs` and `security_worker_limits_test.mjs` (envelope floods do not block a
 vault's own devices; new vaults and link channels limited per client IP) also use this Worker. The
 per-IP limit counts 127.0.0.1 for every local test, so restart the worker with a clean `.wrangler`
@@ -47,3 +47,15 @@ master password change) mock fetch and never reach the network. The native tests
 The Chrome tests use a temporary local HTTPS certificate and need `playwright-core` on `NODE_PATH` and Chrome for Testing
 (https://googlechromelabs.github.io/chrome-for-testing/). Afterwards, wipe the test vault with
 `VAULT_TEST_MODE=1 VAULT_TEST_CLEANUP=1 build/security-audit-dd/Build/Products/Debug/Vault.app/Contents/MacOS/Vault`.
+
+## iPhone link screens (UI test)
+
+`ui_link_flow_test.mjs` drives the real iPhone screens in an iOS 27.0 simulator with XCUITest
+(`VaultUITests`, scheme `VaultUI`). The camera is replaced by the Debug-only `-scan TEXT` launch
+argument, which feeds TEXT through the scanner's own checks. It covers Link a Mac (scan, the same match number on both
+sides with nothing to type, They Match and Face ID, and the test Mac saving the vault and listing its
+logins only after its own They Match), Link Chrome, an
+unusable code, a sync code on the link screen, Join a vault and the authenticator scanner.
+
+    xcodebuild build-for-testing -scheme VaultUI -destination id=$SIM -derivedDataPath build/link-dd
+    VAULT_TEST_APP=<Debug Mac Vault binary> VAULT_UI_SIM=$SIM node e2e/ui_link_flow_test.mjs

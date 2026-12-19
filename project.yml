@@ -11,7 +11,7 @@ settings:
   base:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.1"
-    CURRENT_PROJECT_VERSION: "3"
+    CURRENT_PROJECT_VERSION: "11"
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: targeted
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -64,6 +64,18 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         BUNDLE_LOADER: $(TEST_HOST)
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Vault.app/Vault
+  VaultUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Vault
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Vault
+        PRODUCT_BUNDLE_IDENTIFIER: com.damediaco.vault.uitests
   VaultMac:
     type: application
     platform: macOS
@@ -78,6 +90,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Mac/Resources/VaultMac.entitlements
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) VAULT_MAC_APP
     dependencies:
       - target: VaultAutoFillMac
       - target: vault-mcp
@@ -124,3 +137,14 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         OTHER_CODE_SIGN_FLAGS: "--identifier com.damediaco.vault.chrome --timestamp"
         SKIP_INSTALL: YES
+
+schemes:
+  VaultUI:
+    build:
+      targets:
+        Vault: all
+        VaultUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - VaultUITests

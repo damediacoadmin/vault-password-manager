@@ -308,6 +308,104 @@ export async function linkPoll() {
   }
 }
 
+// ---------- link by scanning only (no typed codes) ----------
+// The same handshake the iPhone uses to link a Mac (Shared/DeviceLink.swift). Chrome shows
+// vault-chrome2:<channel>.<compressed public key>.<name>. The iPhone says hello sealed to that key,
+// with a commitment to its nonce; Chrome answers with its own nonce; the iPhone reveals its nonce.
+// Both show the same 6-digit number. Chrome fetches the vault only after They Match is clicked here,
+// and only from the iPhone key it showed the number for.
+
+let link2 = null;
+const sha = async (u8) => new Uint8Array(await crypto.subtle.digest("SHA-256", u8));
+const cat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let i = 0; for (const p of parts) { out.set(p, i); i += p.length; } return out; };
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+export async function link2Sub(tag, channel) { return hex((await sha(enc.encode(`vault-link-mac-v2/${tag}/${channel}`))).subarray(0, 16)); }
+export async function link2Commit(nonce) { return sha(cat(enc.encode("vault-link-mac-v2-commit"), nonce)); }
+export async function link2Number(channel, macKey, phoneKey, macNonce, phoneNonce) {
+  const d = await sha(cat(enc.encode("vault-link-mac-v2-match"), enc.encode(channel), macKey, phoneKey, macNonce, phoneNonce));
+  const n = String(new DataView(d.buffer).getBigUint64(0) % 1000000n).padStart(6, "0");
+  return `${n.slice(0, 3)} ${n.slice(3)}`;
+}
+const compressed = (pub) => cat(new Uint8Array([2 | (pub[64] & 1)]), pub.subarray(1, 33));
+async function link2Key(priv, otherPub, channel) {
+  const other = await crypto.subtle.importKey("raw", otherPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: other }, priv, 256));
+  try { return await aesKey(await hkdf(shared, channel, 32, enc.encode("vault-link-mac-v2"))); } finally { shared.fill(0); }
+}
+const getBox = async (channel) => {
+  const r = await fetch(`${SYNC}link/${channel}`, { cache: "no-store" }).catch(() => null);
+  if (!r) return { busy: true };
+  if (r.status === 404) return null;
+  if (!r.ok) return { busy: true };
+  const { pub, box } = await r.json();
+  return { pub: unb64(pub), box: unb64(box) };
+};
+const json = (u8) => JSON.parse(dec.decode(u8));
+
+export async function link2Start(name = "Chrome") {
+  name = String(name).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "").trim().slice(0, 40).trim() || "Chrome";
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+  const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  link2 = { channel: hex(rand(16)), priv: pair.privateKey, pub, nonce: rand(32), at: Date.now(), name };
+  return { ok: true, text: `vault-chrome2:${link2.channel}.${b64url(compressed(pub))}.${b64url(enc.encode(name))}` };
+}
+
+export function link2Cancel() { if (link2) link2.nonce.fill(0); link2 = null; return { ok: true }; }
+export function link2Match() { if (link2?.number) link2.matched = true; return { ok: !!link2?.matched }; }
+
+// One step per call. Returns waiting, connected (the iPhone said hello), compare (with the number),
+// waitingForPhone, done, or an error that ends the attempt.
+export async function link2Poll() {
+  const L = link2;
+  if (!L || Date.now() - L.at > 9 * 60 * 1000) { link2Cancel(); return { ok: false, code: "expired", error: "The link expired. Scan a new QR code." }; }
+  const fail = (error = "That link did not check out. Scan a new QR code.") => { link2Cancel(); return { ok: false, code: "error", error }; };
+  try {
+    if (!L.key) {
+      const m = await getBox(L.channel);
+      if (!m || m.busy) return { ok: false, code: "waiting" };
+      const key = await link2Key(L.priv, m.pub, L.channel);
+      const hello = json(await open(m.box, key, "lm2-hello"));
+      if (hello.v !== 2 || typeof hello.commit !== "string" || unb64(hello.commit).length !== 32) return fail();
+      const reply = await seal(enc.encode(JSON.stringify({ v: 2, nonce: b64(L.nonce) })), key, "lm2-reply");
+      const put = await fetch(`${SYNC}link/${await link2Sub("reply", L.channel)}`, { method: "PUT",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ pub: b64(L.pub), box: b64(reply) }) }).catch(() => null);
+      if (!put?.ok) return fail("Could not reach the sync server. Scan a new QR code.");
+      Object.assign(L, { key, phoneKey: m.pub, commit: unb64(hello.commit), from: String(hello.from || "iPhone").slice(0, 40) });
+      return { ok: false, code: "connected", from: L.from };
+    }
+    if (!L.number) {
+      const m = await getBox(await link2Sub("reveal", L.channel));
+      if (!m || m.busy) return { ok: false, code: "connected", from: L.from };
+      if (!same(m.pub, L.phoneKey)) return fail();
+      const reveal = json(await open(m.box, L.key, "lm2-reveal"));
+      const nonce = unb64(reveal.nonce || "");
+      if (reveal.v !== 2 || nonce.length !== 32 || !same(await link2Commit(nonce), L.commit)) return fail();
+      L.number = await link2Number(L.channel, L.pub, L.phoneKey, L.nonce, nonce);
+    }
+    if (!L.matched) return { ok: false, code: "compare", number: L.number, from: L.from };
+    const m = await getBox(await link2Sub("vault", L.channel));
+    if (!m || m.busy) return { ok: false, code: "waitingForPhone", number: L.number, from: L.from };
+    if (!same(m.pub, L.phoneKey)) return fail();
+    const pkg = json(await open(m.box, L.key, "lm2-vault"));
+    const e = pkg.envelope || {};
+    const raw = unb64(pkg.key || "");
+    try {
+      if (pkg.v !== 2 || raw.length !== 32 || (await vaultID(raw)) !== pkg.id || e.version !== 1 || !e.salt || !e.passwordWrap ||
+          !e.recoveryWrap || !Number.isInteger(e.iterations) || e.bioWrap || e.bioKey) return fail();
+      link2Cancel();
+      const envelope = b64(enc.encode(JSON.stringify({ version: e.version, salt: e.salt, iterations: e.iterations,
+        passwordWrap: e.passwordWrap, recoveryWrap: e.recoveryWrap })));
+      // The iPhone's marker of the newest vault it has seen: the first pull may not go back past it.
+      const cp = pkg.checkpoint;
+      const minVersion = cp && cp.id === pkg.id && Number.isInteger(cp.version) && cp.version > 0 ? cp.version : 0;
+      const done = await adoptLink({ id: pkg.id, key: pkg.key, envelope, from: String(pkg.from || L.from).slice(0, 40), minVersion });
+      return done.ok ? { ok: true, code: "done" } : done;
+    } finally { raw.fill(0); }
+  } catch {
+    return fail();
+  }
+}
+
 export async function linkConfirm(code) {
   const pending = (await chrome.storage.session.get("pendingLink")).pendingLink;
   if (!pending || Date.now() - pending.at > 9 * 60 * 1000) {
@@ -318,17 +416,23 @@ export async function linkConfirm(code) {
     await chrome.storage.session.remove("pendingLink");
     return { ok: false, code: "denied", error: "That code did not match. Scan a new QR code." };
   }
+  const result = await adoptLink(pending);
+  if (result.ok) await chrome.storage.session.remove("pendingLink");
+  return result;
+}
+
+// Saves a link the user confirmed and unlocks with the key it brought.
+async function adoptLink(pending) {
   const old = await chrome.storage.local.get(["phone", "mode"]);
   const ph = old.phone;
   const raw = unb64(pending.key);
   try {
     // A new link brings the current master-password wrap: adopt the vault's stamp on the first pull.
     if (!ph || ph.id !== pending.id) await setLinked({ id: pending.id, deviceId: crypto.randomUUID().toUpperCase(),
-      version: 0, sealed: "", envelope: pending.envelope, from: pending.from, adoptStamp: true });
+      version: pending.minVersion || 0, sealed: "", envelope: pending.envelope, from: pending.from, adoptStamp: true });
     else await setLinked({ ...ph, envelope: pending.envelope, adoptStamp: true, passwordOff: undefined });
     await unlockWith(raw);
     await chrome.storage.local.set({ mode: "phone" });
-    await chrome.storage.session.remove("pendingLink");
     return { ok: true };
   } catch (e) {
     await lock();

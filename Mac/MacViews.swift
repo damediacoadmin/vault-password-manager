@@ -221,6 +221,7 @@ struct MacChangeMaster: View {
 
 struct MacSetup: View {
     @EnvironmentObject var store: VaultStore
+    @EnvironmentObject var sync: Sync
     @State private var master = ""
     @State private var confirm = ""
     @State private var useBio = true
@@ -257,12 +258,12 @@ struct MacSetup: View {
                     catch { self.error = error.localizedDescription }
                 }
                 .buttonStyle(InkButtonStyle(kind: .primary)).disabled(master.count < 12 || master != confirm)
-                Button("Already use Vault on your iPhone? Join it") { joining = true }.buttonStyle(.plain).font(.plex(14)).foregroundStyle(Ink.amber)
+                Button("Already use Vault on your iPhone? Link this Mac") { joining = true }.buttonStyle(.plain).font(.plex(14)).foregroundStyle(Ink.amber)
                 MacRestoreOnSetup()
             }
         }
         .padding(32).frame(maxWidth: 520).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .sheet(isPresented: $joining) { JoinVaultView(sync: nil) { joining = false } }
+        .sheet(isPresented: $joining) { MacLinkView(sync: sync) { joining = false } }
     }
 }
 

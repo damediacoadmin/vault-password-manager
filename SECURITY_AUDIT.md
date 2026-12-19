@@ -100,7 +100,7 @@
 
 **Proof:** Start the local Worker and run `node e2e/security_rollback_test.mjs`. The script seeds a Debug throwaway vault at version 1, advances it to version 2, then uses a loopback proxy to return the old ciphertext. Before the fix, the native client printed `SYNC Up to date` and wrote another version after accepting the replay. After the fix it prints `SYNC Rollback detected`, and the Worker version stays unchanged. A second response paired the old ciphertext with a forged higher outer version; the client also rejected it. `node e2e/security_chrome_rollback_test.mjs` makes the actual Chrome sync code reject both responses and keep its current synthetic login. The test then erased the throwaway local vault and joined as a fresh device through the proxy: it accepted the old version because it had no trusted checkpoint. This residual was observed, not inferred.
 
-**Fix and verification:** Each new sealed payload now authenticates its server revision inside AES-GCM (`Shared/Models.swift:147`, `Shared/Sync.swift:134-141`, `chrome-extension/local.js:127-136`). Existing devices pin the last accepted version and ciphertext hash in the data-protection Keychain or trusted Chrome local storage, reject lower versions and same-version substitutions, and do not write on rejection (`Shared/Crypto.swift:296-314`, `Shared/Sync.swift:302-345`). A pinned legacy blob may be read again only if it is byte-for-byte unchanged. The native, Chrome, and Mac Debug tests passed. A new device still needs a checkpoint obtained from an existing trusted device, or it cannot distinguish an old valid copy from the latest one. Recovery with only a paper code remains vulnerable to server replay.
+**Fix and verification:** Each new sealed payload now authenticates its server revision inside AES-GCM (`Shared/Models.swift:147`, `Shared/Sync.swift:134-141`, `chrome-extension/local.js:127-136`). Existing devices pin the last accepted version and ciphertext hash in the data-protection Keychain or trusted Chrome local storage, reject lower versions and same-version substitutions, and do not write on rejection (`Shared/Crypto.swift:296-314`, `Shared/Sync.swift:302-345`). A pinned legacy blob may be read again only if it is byte-for-byte unchanged. The native, Chrome, and Mac Debug tests passed. A new device still needs a checkpoint obtained from an existing trusted device, or it cannot distinguish an old valid copy from the latest one. Since build 11 a Mac or Chrome linked by QR code gets that checkpoint from the iPhone. Recovery with only a paper code remains vulnerable to server replay.
 
 ### 13. A leaked old recovery code or key wrap could remain useful indefinitely | High | fixed for future server copies
 
@@ -168,6 +168,91 @@ local worker on `127.0.0.1:8787`. Nothing was deployed, installed or uploaded.
 - **Imports.** New readers for 1Password, Bitwarden, LastPass, Chrome, Apple Passwords and Google
   Authenticator transfer links (a small bounds-checked protobuf reader, tested against bad input).
   An import never replaces a password already in Vault.
+
+### Linking a Mac by scanning only (build 10, 17 December 2026)
+
+The Mac link used to ask the user to type a 16-character check code on the iPhone and then an 8-digit
+code on the Mac, and to choose a separate master password on the Mac. The owner asked for a link that
+needs no typing at all. Build 10 replaces both typed codes with a 6-digit number that both screens
+show and the user compares (`Shared/DeviceLink.swift`, `Mac/MacLink.swift`, `Shared/SyncViews.swift`).
+
+**How it works.** The Mac shows a QR code with a random channel, a fresh P-256 public key and its name.
+The iPhone scans it, makes its own key pair and a 32-byte random nonce, and posts a hello sealed to the
+Mac's key (ECDH, HKDF-SHA256, AES-GCM). The hello carries only a commitment (a hash) of the iPhone's
+nonce. The Mac answers with its own random nonce, sealed the same way; only then does the iPhone
+reveal its nonce, which the Mac checks against the commitment. Both compute the match number from the
+channel, both public keys and both nonces. The iPhone shows "Check that your Mac shows the same
+number" and one button, They Match, Link with Face ID. After Face ID it seals the vault ID, the vault
+key and its key envelope (master-password wrap and recovery-code wrap, never its Face ID wrap) to the
+Mac. The Mac shows the same number with They Match and Cancel. It does not even read the sealed vault
+from the server until They Match is clicked, accepts it only from the iPhone key it showed the number
+for, checks its shape, then downloads the synced vault, adds Touch ID, and turns sync on. The Mac
+unlocks with the same master password and the same recovery code as the iPhone. Every message uses
+the existing one-time link channels (read once, gone after 10 minutes, 4 KB each); no server change
+was needed. The vault message is 722 bytes.
+
+**Why confidentiality holds.** The vault key is sealed to the private key behind the QR code the
+user scanned from their own Mac screen, so only that Mac can open it; the server and anyone watching
+the channels see public keys and ciphertext. Nothing secret is sent before Face ID on the iPhone. Each
+QR code works for one attempt and for 9 minutes.
+
+**What the comparison protects against, and what it does not.** The danger case is a QR code that is
+not the Mac's own (a swapped screen or a photo of another screen) relayed by someone in the middle.
+Then the iPhone talks to the attacker, and the attacker, posing as an iPhone, talks to the real Mac.
+The two screens show numbers from two different sessions. Because each side commits to its contribution before it sees the other's, the
+attacker cannot steer the two numbers to agree: one guess in a million per attempt, and each attempt
+needs a fresh QR code and a fresh scan. The protection is only as good as the user's look at the two
+numbers. Someone who taps They Match without comparing loses that protection, as with Bluetooth
+pairing. Compared with the old typed codes: the old 64-bit check code also stopped a swapped QR
+without depending on attention to a comparison, so the new flow trades a stronger but typed check for
+a weaker check that is a glance (6 digits, about 20 bits, against an attacker who gets one try). This
+was the owner's explicit choice. A racer who reads the QR and says hello first gets no farther than a
+number on the Mac that the iPhone never shows; the real iPhone gets no answer (L2) and sends nothing.
+Someone who posts a package on the channel from another key is refused and ends the attempt.
+What no number check can stop: a fake window or web page that shows its own QR code and then its
+own number. The iPhone and the fake show the same number, and the vault goes to whoever runs the
+fake. The old typed check code had the same gap (the fake showed its own check code). The defense
+is to start linking only from the Vault app on the Mac or the Vault button in Chrome's toolbar, and to
+compare with the number on that screen.
+
+**Same master password on the Mac.** The Mac now stores the iPhone's own password wrap. Anyone who
+later gets that Mac's Keychain copy can guess the master password offline at the same cost
+(PBKDF2-SHA256, 650,000 rounds) as from the iPhone's copy; there is no new exposure beyond having one
+more device hold it. A master password change on one device reaches the others as before.
+
+**Chrome (extension 1.4.0, 19 December 2026).** The Vault popup now uses the same handshake
+(`vault-chrome2:` QR, `chrome-extension/local.js` link2 functions): the iPhone scans, both show the
+same number, the user taps They Match with Face ID on the iPhone and clicks They Match in the popup.
+Chrome fetches the vault only after that click, only from the iPhone key it showed the number for,
+and checks the vault ID against the key. The link commands are accepted only from the extension's
+own pages, never from a web page. The typed check code and 8-digit code are kept under Other ways to
+link. Fake-popup risk after this change: unchanged from finding 11. A web page cannot draw inside the
+real popup, but it can draw a convincing imitation with its own QR code and its own matching number;
+someone who scans that and taps They Match gives the vault key to the page's owner. The typed check
+code had the same gap, because the imitation showed its own check code. The real popup opens only
+from the toolbar button; a QR code that appears inside a web page is never Vault's.
+
+**Old copies on a new device (finding 12).** The iPhone now sends its newest-version marker (vault
+ID, version and ciphertext hash it last accepted) inside the sealed package. A new Mac refuses a
+server copy older than that marker, or the same version with a different ciphertext, before saving
+anything; Chrome starts its version pin at the marker. Recovery with only the paper code still has no
+trusted marker, as before.
+
+**Tests.** `Tests/DeviceLinkTests.swift` (17 tests, including the Chrome code and the marker): the scan-only happy path ends with the same
+items, the iPhone's master password and recovery code on the "Mac"; the Mac takes nothing before
+They Match and nothing after Cancel; a swapped QR gives different numbers; a racer leaves the iPhone
+with no number; a package from another key is refused; an eavesdropper cannot open the hello; expired
+and used QR codes are refused; the match number changes with every input; the package fits the 4 KB
+limit. `e2e/security_mac_link_test.mjs` (17 checks) runs the same cases between two test app
+processes and opens the hello with an independent WebCrypto thief. `e2e/ui_link_flow_test.mjs` drives
+the real iPhone screens in the iOS 27.0 simulator with an injected scan and the simulator's Face ID,
+compares the number the iPhone shows with the test Mac's, clicks They Match for the Mac only when
+they agree, and checks that the Mac saved the vault and lists its logins.
+`e2e/security_chrome_scan_link_test.mjs` (19 checks) runs the real Chrome code against the Swift
+sender: same number on both sides (and the same number as the Swift test vector), nothing saved in
+Chrome before They Match or after Cancel, Chrome unlocks with the iPhone's master password and lists
+logins, no Face ID wrap reaches Chrome, an eavesdropper cannot open the hello, a racer leaves the
+iPhone with no number, a package from another key is refused, and an expired code is refused.
 
 ### Not built
 

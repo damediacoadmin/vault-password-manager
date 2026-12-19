@@ -262,7 +262,7 @@ enum VaultKeychain {
         var checkpoint: Data?
     }
 
-    static let service = TestMode.isOn ? "com.damediaco.vault.test" : "com.damediaco.vault"
+    static let service = TestMode.isOn ? "com.damediaco.vault.test" + (TestMode.slot.isEmpty ? "" : "." + TestMode.slot) : "com.damediaco.vault"
     static var accessGroup: String? = {
         // Team-prefixed group from the entitlements; nil in unsigned test runs.
         guard let prefix = Bundle.main.object(forInfoDictionaryKey: "AppIdentifierPrefix") as? String, !prefix.isEmpty,

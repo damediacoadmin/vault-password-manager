@@ -27,9 +27,9 @@ final class Sync: ObservableObject {
     }()
     static var configured: Bool { base.host != "sync.invalid" }
 
-    static let enabledKey = TestMode.isOn ? "testSyncEnabled" : "syncEnabled"
-    static let versionKey = TestMode.isOn ? "testSyncVersion" : "syncVersion"
-    static let deviceIDKey = TestMode.isOn ? "testSyncDeviceID" : "syncDeviceID"
+    static let enabledKey = TestMode.isOn ? "testSyncEnabled" + TestMode.slot : "syncEnabled"
+    static let versionKey = TestMode.isOn ? "testSyncVersion" + TestMode.slot : "syncVersion"
+    static let deviceIDKey = TestMode.isOn ? "testSyncDeviceID" + TestMode.slot : "syncDeviceID"
 
     @Published var enabled = UserDefaults.standard.bool(forKey: Sync.enabledKey)
     @Published var status = "Off"
@@ -131,7 +131,7 @@ final class Sync: ObservableObject {
             .withUnsafeBytes { Data($0) }.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func checkpoint(for id: String) throws -> SyncCheckpoint? {
+    static func checkpoint(for id: String) throws -> SyncCheckpoint? {
         guard let data = try VaultKeychain.readCheckpoint() else { return nil }
         let saved = try JSONDecoder().decode(SyncCheckpoint.self, from: data)
         return saved.id == id ? saved : nil
@@ -335,6 +335,15 @@ final class Sync: ObservableObject {
         }
     }
 
+    /// Runs a full sync and returns only after one has finished, even when another one (the 30-second
+    /// pull, a pending push, the sync that turning Sync on starts) is already running. syncNow alone
+    /// returns at once in that case, which left callers reading a state from before the sync.
+    func syncAndWait(timeout: TimeInterval = 45) async {
+        let end = Date().addingTimeInterval(timeout)
+        while busy && Date() < end { try? await Task.sleep(nanoseconds: 200_000_000) }
+        await syncNow()
+    }
+
     func syncNow() async {
         guard enabled, !busy, let k = store.syncKey else { return }
         guard Self.configured else { status = "No sync server set in this build"; state = .offline; return }
@@ -443,6 +452,31 @@ final class Sync: ObservableObject {
         let payload = try checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
         try store.adopt(envelope: env, key: k, payload: payload, useBiometrics: useBiometrics,
                         checkpoint: checkpointData(id: id, version: remote.version, sealed: remote.payload))
+        UserDefaults.standard.set(true, forKey: enabledKey)
+        UserDefaults.standard.set(remote.version, forKey: versionKey)
+    }
+
+    /// Finishes a QR link (DeviceLink): downloads the synced vault with the received key, wraps the key
+    /// with this device's new master password (keeping the vault's recovery-code wrap), and saves it.
+    /// Ends in the same state as a typed join. On a device that already has an unlocked vault, its
+    /// items are merged in; a locked vault is never replaced.
+    /// Sets up this Mac with the vault an iPhone linked by QR code. The Mac keeps the iPhone's key
+    /// envelope, so it unlocks with the same master password and recovery code, plus Touch ID if asked.
+    static func join(linked a: DeviceLink.Accepted, store: VaultStore, useBiometrics: Bool,
+                     step: (String) -> Void = { _ in }) async throws {
+        guard store.state == .unlocked || VaultKeychain.vaultPresence() == .missing else { throw VaultError.vaultExists }
+        let k = a.key, env = a.envelope
+        guard vaultID(k) == a.id else { throw DeviceLink.LinkError.bad }
+        step("Downloading your vault")
+        guard let remote = try await getRemote(id: a.id, token: token(k)) else { throw JoinError.notFound }
+        // The iPhone's own marker of the newest vault it has seen: the server may not hand this new
+        // device an older copy, even though it has never synced before.
+        if let cp = a.checkpoint, cp.id == a.id, remote.version < cp.version ||
+            (remote.version == cp.version && Data(SHA256.hash(data: remote.payload)) != cp.digest) { throw SyncError.rollback }
+        step("Saving")
+        let payload = try checkedRemote(version: remote.version, sealed: remote.payload, id: a.id, key: k)
+        try store.adopt(envelope: env, key: k, payload: payload, useBiometrics: useBiometrics,
+                        checkpoint: checkpointData(id: a.id, version: remote.version, sealed: remote.payload))
         UserDefaults.standard.set(true, forKey: enabledKey)
         UserDefaults.standard.set(remote.version, forKey: versionKey)
     }

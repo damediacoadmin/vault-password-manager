@@ -1,8 +1,8 @@
-// End-to-end test: link Chrome to the iPhone by QR code. The Debug Mac app in test mode plays
+// End-to-end test: link Chrome to the iPhone by QR code (scan-only, then the typed fallback). The Debug Mac app in test mode plays
 // the iPhone (same ChromeLink code), against a local worker, with throwaway test vaults.
 // Run: CFT="<Chrome for Testing binary>" node e2e/chrome_iphone_link_test.mjs
 import { chromium } from "playwright-core";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -48,14 +48,18 @@ try {
   await pop.click("text=Link with iPhone");
   await pop.waitForSelector(".qr[data-link]");
   const link = await pop.getAttribute(".qr", "data-link");
-  check("extension shows a link QR code", /^vault-link:[0-9a-f]{32}\.[A-Za-z0-9_-]{87}$/.test(link));
-  const firstPhone = phone({ VAULT_TEST_LINK: link,
-    VAULT_TEST_BROWSER_CODE: (await pop.textContent('[aria-label="Chrome check code"]')).match(/([0-9A-F]{4}(?:-[0-9A-F]{4}){3})/)?.[1] || "" });
-  check("iPhone side reads the QR and sends the sealed key", /LINKED [0-9]{8}/.test(firstPhone));
-  await pop.waitForSelector('input[aria-label="Code shown in Vault on iPhone"]', { timeout: 15000 });
-  await pop.fill('input[aria-label="Code shown in Vault on iPhone"]', firstPhone.match(/LINKED ([0-9]{8})/)?.[1] || "");
-  await pop.click("text=Confirm link");
-  await pop.waitForSelector("nav", { timeout: 15000 });
+  check("extension shows a scan-only QR code", /^vault-chrome2:[0-9a-f]{32}\.[A-Za-z0-9_-]{44}\.[A-Za-z0-9_-]+$/.test(link));
+  const sender = spawn(APP, [], { env: { ...process.env, VAULT_TEST_MODE: "1", VAULT_TEST_SYNC_URL: `${LOCAL_SYNC}v/`, VAULT_TEST_LINK_MAC: link } });
+  let senderOut = ""; sender.stdout.on("data", (d) => { senderOut += d; });
+  const senderDone = new Promise((r) => sender.on("exit", r));
+  await pop.waitForSelector('[aria-label="Match number"]:not([hidden])', { timeout: 30000 });
+  const shown = (await pop.textContent('[aria-label="Match number"]')).trim();
+  for (let i = 0; i < 100 && !/NUMBER/.test(senderOut); i++) await sleep(100);
+  check("Chrome and iPhone show the same number, nothing typed", senderOut.includes(`NUMBER ${shown}`) && (await pop.locator("input:visible").count()) === 0);
+  await pop.click("button:has-text('They Match')");
+  await senderDone;
+  check("iPhone side sent the sealed vault after Face ID", /SENT/.test(senderOut));
+  await pop.waitForSelector("nav", { timeout: 20000 });
   check("Chrome linked, synced and unlocked", (await pop.textContent("#state")) === "Unlocked");
   check("vault key is not on disk", !JSON.stringify(await sw.evaluate(() => chrome.storage.local.get(null))).includes("lkey"));
 
@@ -92,13 +96,15 @@ try {
   await pop.waitForSelector("nav", { timeout: 20000 }).then(() => check("unlocks with the master password", true), () => check("unlocks with the master password", false));
 
   await pop.click("footer button.caps"); await pop.click("text=Unlock with iPhone");
-  await pop.waitForSelector(".qr[data-link]");
+  await pop.click("text=Other ways to link");
+  await pop.waitForSelector('[aria-label="Chrome check code"]');
+  await pop.waitForSelector(".qr[data-link^='vault-link:']");
   const secondPhone = phone({ VAULT_TEST_LINK: await pop.getAttribute(".qr", "data-link"),
     VAULT_TEST_BROWSER_CODE: (await pop.textContent('[aria-label="Chrome check code"]')).match(/([0-9A-F]{4}(?:-[0-9A-F]{4}){3})/)?.[1] || "" });
   await pop.waitForSelector('input[aria-label="Code shown in Vault on iPhone"]', { timeout: 15000 });
   await pop.fill('input[aria-label="Code shown in Vault on iPhone"]', secondPhone.match(/LINKED ([0-9]{8})/)?.[1] || "");
   await pop.click("text=Confirm link");
-  await pop.waitForSelector("nav", { timeout: 15000 }).then(() => check("unlocks again by scanning with iPhone", true), () => check("unlocks again by scanning with iPhone", false));
+  await pop.waitForSelector("nav", { timeout: 15000 }).then(() => check("unlocks again with the typed codes under Other ways to link", true), () => check("unlocks again with the typed codes under Other ways to link", false));
 
   await pop.click("nav >> text=Search"); await pop.fill("main input.field", "other"); await sleep(500);
   await pop.click(".row >> button[title='Copy password']");

@@ -8,6 +8,7 @@
 # Needs: Xcode, xcodegen, Node, Python 3, and a filled-in local.yml (signing team).
 # Optional environment:
 #   VAULT_SIM_ID          simulator to test on (default: an available iPhone on iOS 27.0)
+#   VAULT_UI_SIM          simulator for the iPhone screen tests (e2e/ui_link_flow_test.mjs); skipped if unset
 #   CFT                   Chrome for Testing binary, for the Chrome tests
 #   PLAYWRIGHT_MODULES    a node_modules folder that holds playwright-core, for the Chrome tests
 #   ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID   App Store Connect API key, if Xcode needs it to sign
@@ -100,7 +101,19 @@ for t in e2e/*_test.py e2e/*_test.mjs; do
   n=$(basename "$t")
   if grep -q "CFT" "$t" && [ "$CHROME_OK" -eq 0 ]; then skip "$n" "$CHROME_WHY"; continue; fi
   if grep -q "security-audit-dd" "$t" && [ ! -x "$APP" ]; then skip "$n" "the Debug Mac app did not build"; continue; fi
+  if grep -q "VAULT_UI_SIM" "$t" && [ -z "${VAULT_UI_SIM:-}" ]; then skip "$n" "set VAULT_UI_SIM to a booted iOS 27.0 simulator for the iPhone screen tests"; continue; fi
   cleanup_vault
+  # The worker allows 60 new link codes an hour from one address, and the link tests together use
+  # more than that. Give each test that makes links (or checks the limits) a fresh local worker.
+  if [ -n "$WRANGLER_PID" ] && grep -qE "link|worker_size|worker_limits" <<<"$n"; then
+    kill "$WRANGLER_PID" 2>/dev/null; pkill -f "wrangler dev --local --port 8787 --persist-to $WORK" 2>/dev/null
+    pkill -f "workerd.*$WORK" 2>/dev/null
+    for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:8787/" || break; sleep 1; done
+    rm -rf "$WORK/wrangler-state"
+    (cd sync-worker && npx --yes wrangler dev --local --port 8787 --persist-to "$WORK/wrangler-state" > "$WORK/wrangler.log" 2>&1) &
+    WRANGLER_PID=$!
+    for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:8787/" && break; sleep 1; done
+  fi
   case "$t" in
     *.py) VAULT_TEST_MODE=1 VAULT_TEST_SYNC_URL="$SYNC_URL" python3 "$t" > "$WORK/$n.log" 2>&1 ;;
     *) VAULT_TEST_MODE=1 VAULT_TEST_SYNC_URL="$SYNC_URL" node "$t" > "$WORK/$n.log" 2>&1 ;;

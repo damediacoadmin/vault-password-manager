@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 
 /// Debug builds only, with VAULT_TEST_MODE=1: a throwaway vault (separate Keychain namespace)
 /// with made-up logins, no windows or menu bar icon, for automated Chrome extension tests.
@@ -34,8 +35,31 @@ enum TestSeed {
         }
         if let link = env["VAULT_TEST_LINK"] { act { try store.unlock(master: master); guard let r = ChromeLink.parse(link) else { throw VaultError.corrupt }
             let code = try await ChromeLink.send(r, browserCode: env["VAULT_TEST_BROWSER_CODE"] ?? "", store: store, deviceName: "Test iPhone"); print("LINKED \(code)") }; return }
+        if env["VAULT_TEST_PRESENCE"] == "1" {
+            print("PRESENCE \(VaultKeychain.vaultPresence() == .missing ? "missing" : "present") key=\(store.syncKey != nil)")
+            fflush(stdout); exit(0)
+        }
+        if let png = env["VAULT_TEST_RENDER_LINK"] {   // draws the Link with iPhone sheet off screen, no window
+            let view = MacLinkView(preview: DeviceLink.Requester(name: "Test Mac"), number: env["VAULT_TEST_RENDER_NUMBER"]).environmentObject(store)
+                .environment(\.colorScheme, .dark)
+            let host = NSHostingView(rootView: view)
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: png))
+                print("RENDERED \(Int(host.bounds.width))x\(Int(host.bounds.height))")
+            }
+            fflush(stdout); exit(0)
+        }
+        if env["VAULT_TEST_LINK_MAC_START"] == "1" { act { try await linkMac(store, env) }; return }
+        if let qr = env["VAULT_TEST_LINK_MAC"] { act { try store.unlock(master: master); guard let r = DeviceLink.parse(qr) else { throw VaultError.corrupt }
+            let sender = try DeviceLink.Sender(request: r)
+            let n = try await sender.handshake(deviceName: "Test iPhone", timeout: Double(env["VAULT_TEST_HANDSHAKE_SECONDS"] ?? "") ?? 60); print("NUMBER \(n)"); fflush(stdout)
+            if let go = env["VAULT_TEST_SEND_GO"] { _ = try await waitForFile(go) }
+            try await sender.send(store: store, deviceName: "Test iPhone"); print("SENT") }; return }
         if env["VAULT_TEST_PULL"] == "1" { act { try store.unlock(master: master); try await dump(store) }; return }
-        if env["VAULT_TEST_SYNC_NOW"] == "1" { act { try store.unlock(master: master)
+        if env["VAULT_TEST_SYNC_NOW"] == "1" { act { try store.unlock(master: env["VAULT_TEST_MASTER"] ?? master)
             let sync = Sync(store: store); sync.enabled = true; await sync.syncNow(); print("SYNC \(sync.status)") }; return }
         if env["VAULT_TEST_ROTATE"] == "1" { act { try store.unlock(master: master)
             let sync = Sync(store: store); sync.enabled = true
@@ -73,6 +97,54 @@ enum TestSeed {
             do { try await f() } catch { print("ERROR \(error)") }
             fflush(stdout); exit(0)
         }
+    }
+
+    /// The Mac side of QR linking, run as a second test device (VAULT_TEST_SLOT): prints the QR, waits
+    /// for the iPhone, prints the match number, then clicks They Match when the test writes the go file
+    /// (VAULT_TEST_LINK_MATCH_FILE). Prints STORED_BEFORE_MATCH if anything was saved before that.
+    @MainActor static func linkMac(_ store: VaultStore, _ env: [String: String]) async throws {
+        let age = Double(env["VAULT_TEST_LINK_AGE"] ?? "") ?? 0
+        let r = DeviceLink.Requester(name: "Test Mac", now: Date().addingTimeInterval(-age))
+        let before = VaultKeychain.vaultPresence()
+        print("QR \(r.qr)"); fflush(stdout)
+        if let go = env["VAULT_TEST_LINK_GO"] { _ = try await waitForFile(go) }
+        let deadline = Date().addingTimeInterval(Double(env["VAULT_TEST_LINK_POLL_SECONDS"] ?? "") ?? 60)
+        let matchFile = env["VAULT_TEST_LINK_MATCH_FILE"] ?? ""
+        var shown = false
+        while Date() < deadline {
+            let step: DeviceLink.Requester.Step
+            do { step = try await r.poll() } catch let e as DeviceLink.LinkError where DeviceLink.isTransient(e) {
+                try await Task.sleep(nanoseconds: 1_000_000_000); continue
+            }
+            switch step {
+            case .waiting, .waitingForPhone: break
+            case .compare(let n, let from):
+                if !shown { shown = true; print("NUMBER \(n) FROM \(from)"); fflush(stdout) }
+                if VaultKeychain.vaultPresence() != before { print("STORED_BEFORE_MATCH") }
+                if let m = try? String(contentsOfFile: matchFile, encoding: .utf8) {
+                    let m = m.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if m == "cancel" { r.cancel(); print("CANCELLED"); return }
+                    print("MATCHED"); fflush(stdout); r.match()
+                }
+            case .ready(let a):
+                if VaultKeychain.vaultPresence() != before { print("STORED_BEFORE_MATCH") }
+                print("RECEIVED \(a.from)"); fflush(stdout)
+                try await Sync.join(linked: a, store: store, useBiometrics: false)
+                print("JOINED \(a.id) items=\(store.items.count)")
+                for it in store.items.sorted(by: { $0.title < $1.title }) { print("ITEM \(it.title) | \(it.username)") }
+                return
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)   // the real Mac's pace, inside the server's per-channel limit
+        }
+        r.cancel(); print("TIMEOUT")
+    }
+
+    private static func waitForFile(_ path: String) async throws -> String {
+        for _ in 0..<600 {
+            if let s = try? String(contentsOfFile: path, encoding: .utf8) { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw DeviceLink.LinkError.expired
     }
 
     /// Puts the throwaway test vault on the sync server as a brand-new vault.

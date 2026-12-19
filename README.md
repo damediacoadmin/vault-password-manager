@@ -46,7 +46,7 @@ A free, open-source password manager for iPhone, Mac and Chrome. Logins, passkey
 
 Not covered: an attacker with your unlocked device and your biometrics, or malware with full control of your Mac.
 
-To join an iPhone or Mac to an existing synced vault, enter its sync code, the recovery code saved during setup, and a master password for the new device. Keep the recovery code offline. The sync server cannot recover a lost code, and it never provides a master-password wrap to a new device.
+To add a Mac, choose Link this Mac on it and scan its QR code with Vault on the iPhone (Settings, Link a Mac or Browser). The Mac shows a check code you type on the iPhone; the iPhone then shows an 8-digit code you type on the Mac, which takes nothing until it matches. The vault key travels sealed to the Mac's one-time key, through the same one-time hand-off channel Chrome uses. To join by typing instead, enter its sync code, the recovery code saved during setup, and a master password for the new device. Keep the recovery code offline. The sync server cannot recover a lost code, and it never provides a master-password wrap to a new device.
 
 ## Build
 
