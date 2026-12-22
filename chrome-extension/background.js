@@ -2,6 +2,7 @@
 // Holds no passwords. It relays requests to the Vault Mac app through the signed native helper,
 // always using the page address Chrome reports for the asking frame (never one a page supplies).
 
+import "./i18n.js";
 import * as Local from "./local.js";
 
 const HOST = "com.damediaco.vault";
@@ -38,8 +39,8 @@ function connect() {
 }
 
 function helperError(err) {
-  if (/not found|forbidden/i.test(err)) return "Open Vault on your Mac once so Chrome can find it.";
-  return "Lost the connection to Vault. Try again.";
+  if (/not found|forbidden/i.test(err)) return T("Open Vault on your Mac once so {0} can find it.", Local.BROWSER);
+  return T("Lost the connection to Vault. Try again.");
 }
 
 async function identity() {
@@ -57,9 +58,18 @@ async function vault(cmd, extra = {}, timeoutMs = 150000) {
   const id = await identity();
   return new Promise((resolve) => {
     const rid = nextId++;
-    const timer = setTimeout(() => { waiting.delete(rid); resolve({ ok: false, code: "timeout", error: "Vault did not answer." }); }, timeoutMs);
+    const timer = setTimeout(() => { waiting.delete(rid); resolve({ ok: false, code: "timeout", error: T("Vault did not answer.") }); }, timeoutMs);
     waiting.set(rid, (m) => { clearTimeout(timer); resolve(m); });
-    try { connect().postMessage({ rid, cmd, client: id.client, key: id.key, ...extra }); }
+    const msg = { rid, cmd, client: id.client, key: id.key, ...extra };
+    // Safari: one native message per request, answered by Vault's Safari extension inside the app.
+    if (Local.BROWSER === "Safari") {
+      chrome.runtime.sendNativeMessage("com.damediaco.vault.mac", msg)
+        .then((m) => waiting.get(rid)?.(m || { ok: false, code: "nohelper", error: helperError("") }))
+        .catch((e) => waiting.get(rid)?.({ ok: false, code: "nohelper", error: helperError(String(e)) }))
+        .finally(() => waiting.delete(rid));
+      return;
+    }
+    try { connect().postMessage(msg); }
     catch (e) { clearTimeout(timer); waiting.delete(rid); resolve({ ok: false, code: "nohelper", error: helperError(String(e)) }); }
   });
 }
@@ -106,12 +116,12 @@ function secureURL(url) { try { return new URL(url).protocol === "https:"; } cat
 // ---------- filling ----------
 
 async function fillInto(tabId, frameId, url, id, only, master, ticket) {
-  if (!secureURL(url)) return { ok: false, error: "Vault fills saved logins only on secure websites." };
+  if (!secureURL(url)) return { ok: false, error: T("Vault fills saved logins only on secure websites.") };
   const r = await vault("fill", { id, url, ...(master ? { master } : {}), ...(ticket ? { ticket } : {}) });
   if (!r.ok) return r;
   const payload = { type: "vault-fill", username: r.username, password: r.password, code: r.code, only };
   const placed = await chrome.tabs.sendMessage(tabId, payload, { frameId }).catch(() => null);
-  if (ticket && !placed?.password && !placed?.user) return { ok: false, error: "The open tab has no sign-in form to fill." };
+  if (ticket && !placed?.password && !placed?.user) return { ok: false, error: T("The open tab has no sign-in form to fill.") };
   if (!only && r.password) await setTabMemo(tabId, { lastPick: { id, base: siteKey(hostOf(url)), at: Date.now() } });
   if (only === "username") await setTabMemo(tabId, { lastPick: { id, base: siteKey(hostOf(url)), at: Date.now() } });
   if (r.code) await setTabMemo(tabId, { code: { id, base: siteKey(hostOf(url)), at: Date.now() } });
@@ -137,9 +147,17 @@ async function clipboardCopied() {
   await chrome.alarms.create(CLIP_ALARM, { when: Date.now() + CLIP_SECONDS * 1000 });
 }
 async function clearClipboard() {
+  // Firefox and Safari run this as a background page with its own document: empty it directly.
+  if (!chrome.offscreen && typeof document !== "undefined") {
+    const blank = (e) => { e.clipboardData.setData("text/plain", ""); e.preventDefault(); };
+    document.addEventListener("copy", blank, { once: true });
+    const ok = document.execCommand("copy");
+    document.removeEventListener("copy", blank);
+    return { ok };
+  }
   const url = chrome.runtime.getURL("offscreen.html");
   const open = (await chrome.runtime.getContexts?.({ contextTypes: ["OFFSCREEN_DOCUMENT"], documentUrls: [url] }))?.length;
-  if (!open) await chrome.offscreen.createDocument({ url, reasons: ["CLIPBOARD"], justification: "Clear a copied password from the clipboard." });
+  if (!open) await chrome.offscreen.createDocument({ url, reasons: ["CLIPBOARD"], justification: T("Clear a copied password from the clipboard.") });
   try { return await chrome.runtime.sendMessage({ type: "offscreen-clear-clipboard" }); }
   finally { await chrome.offscreen.closeDocument().catch(() => {}); }
 }
@@ -176,7 +194,7 @@ async function aiFill(r) {
     const shown = all.filter((t) => /^https?:/.test(t.url || ""));
     if (shown.length === 1) tab = shown[0];
   }
-  if (!tab?.url || !/^https?:/.test(tab.url)) return done({ ok: false, error: "No website is open in Chrome." });
+  if (!tab?.url || !/^https?:/.test(tab.url)) return done({ ok: false, error: T("No website is open in {0}.", Local.BROWSER) });
   const frame = (await tabMemo(tab.id)).focusFrame;
   const target = frame && frame.at > Date.now() - 5 * 60 * 1000 ? frame : { frameId: 0, url: tab.url };
   if (!secureURL(target.url)) return done({ ok: false, error: "The open tab is not a secure (https) page." });
@@ -253,7 +271,7 @@ async function handle(msg, sender) {
 
     // ----- extension pages only (popup, in-page menu, save bar) -----
     default:
-      if (!fromExtensionPage) return { ok: false, error: "Not allowed." };
+      if (!fromExtensionPage) return { ok: false, error: T("Not allowed.") };
       return handleUI(msg, sender);
   }
 }
@@ -270,14 +288,14 @@ async function handleUI(msg, sender) {
     case "link-start": return Local.linkStart();
     case "link-poll": return Local.linkPoll();
     case "link-confirm": return Local.linkConfirm(msg.code || "");
-    case "link2-start": return Local.link2Start(msg.name || "Chrome");
+    case "link2-start": return Local.link2Start(msg.name || Local.BROWSER);
     case "link2-poll": return Local.link2Poll();
     case "link2-match": return Local.link2Match();
     case "link2-cancel": return Local.link2Cancel();
     case "unlink": return Local.unlink();
     case "use-mac": await chrome.storage.local.set({ mode: "mac" }); aiListen(true); return { ok: true };
     case "pair-code": { const id = await identity(); return { ok: true, code: await pairCode(id.client, id.key) }; }
-    case "pair": { const r = await vault("pair", { name: msg.name || "Chrome" }); if (r.ok) aiListen(true); return r; }
+    case "pair": { const r = await vault("pair", { name: msg.name || Local.BROWSER }); if (r.ok) aiListen(true); return r; }
     case "unlock": return vault("unlock", { master: msg.master || "" }, 60000);
     case "lock": return vault("lock");
     case "search": return vault("search", { q: msg.q || "" }, 8000);
@@ -295,7 +313,7 @@ async function handleUI(msg, sender) {
     }
     case "tab-fill": {
       const tab = await activeTab();
-      if (!tab?.url || !/^https?:/.test(tab.url)) return { ok: false, error: "Open a website first." };
+      if (!tab?.url || !/^https?:/.test(tab.url)) return { ok: false, error: T("Open a website first.") };
       const frame = (await tabMemo(tab.id)).focusFrame;
       const target = frame && frame.at > Date.now() - 5 * 60 * 1000 ? frame : { frameId: 0, url: tab.url };
       return fillInto(tab.id, target.frameId, target.url, msg.id, undefined, msg.master);
@@ -309,7 +327,7 @@ async function handleUI(msg, sender) {
 
     case "tab-generated": {
       const tab = await activeTab();
-      if (!tab?.url || !/^https?:/.test(tab.url)) return { ok: false, error: "Open a website first." };
+      if (!tab?.url || !/^https?:/.test(tab.url)) return { ok: false, error: T("Open a website first.") };
       const frame = (await tabMemo(tab.id)).focusFrame;
       const target = frame && frame.at > Date.now() - 5 * 60 * 1000 ? frame : { frameId: 0 };
       await chrome.tabs.sendMessage(tab.id, { type: "vault-generated", password: msg.password }, { frameId: target.frameId }).catch(() => {});
@@ -389,10 +407,10 @@ async function handleUI(msg, sender) {
         password: o.password, title: msg.title || o.title });
       if (r.ok) await close();
       else await setTabMemo(tabId, { offer: { ...o, at: Date.now() } });
-      return r.ok ? r : { ok: false, error: r.error || "Could not save. Is Vault unlocked?" };
+      return r.ok ? r : { ok: false, error: r.error || T("Could not save. Is Vault unlocked?") };
     }
   }
-  return { ok: false, error: "Unknown request." };
+  return { ok: false, error: T("Unknown request.") };
 }
 
 // ---------- helpers ----------

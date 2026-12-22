@@ -64,18 +64,31 @@ try {
   check("vault key is not on disk", !JSON.stringify(await sw.evaluate(() => chrome.storage.local.get(null))).includes("lkey"));
 
   const page = await ctx.newPage();
+  // Clickjacking guard: a click the instant the list appears, or on a list the page made see-through,
+  // does nothing.
   await page.goto(site("login.html")); await page.click("#u");
-  await menu(page).locator(".row", { hasText: "Example work" }).click(); await sleep(500);
+  await menu(page).locator(".row", { hasText: "Example work" }).click();
+  await sleep(300);
+  check("a click the moment the list appears is ignored", (await page.inputValue("#p")) === "");
+  await sleep(700);
+  await page.evaluate(() => { document.querySelector('iframe[src*="menu.html"]').style.opacity = "0.3"; });
+  await sleep(700);
+  await menu(page).locator(".row", { hasText: "Example work" }).click({ force: true });
+  await sleep(300);
+  check("a click on a see-through list is ignored", (await page.inputValue("#p")) === "");
+  await page.goto(site("login.html")); await page.click("#u");
+  await sleep(600); await menu(page).locator(".row", { hasText: "Example work" }).click();
+  for (let i = 0; i < 30 && !(await page.inputValue("#p")); i++) await sleep(100);
   check("fills from the synced vault", (await page.inputValue("#p")) === "quartz-Ember-3-saddle-river");
 
   await page.goto(site("signup.html")); await page.click("#p1");
-  await menu(page).locator(".row", { hasText: "strong password" }).click(); await sleep(400);
+  await sleep(600); await menu(page).locator(".row", { hasText: "strong password" }).click(); await sleep(400);
   const p1 = await page.inputValue("#p1");
   await page.fill("#u", "chrome-new@example.com");
   await page.click("button:has-text('Create account')"); await page.waitForURL(/welcome/);
   const bar = page.frameLocator('iframe[src*="savebar.html"]');
   await bar.locator("#title", { hasText: "Save your" }).waitFor({ timeout: 8000 });
-  await bar.locator("#save").click(); await sleep(2000);
+  await sleep(600); await bar.locator("#save").click(); await sleep(2000);
   const dump = phone({ VAULT_TEST_PULL: "1" });
   check("saved login reached the iPhone through sync", dump.includes(`ITEM Example | chrome-new@example.com | ${p1} | 0`));
   check("Chrome listed as a synced device", /DEVICE Chrome Chrome/.test(dump));
@@ -84,7 +97,7 @@ try {
   await page.fill("#u", "work@example.com"); await page.fill("#p", "brand-New-Secret-42");
   await page.click("button:has-text('Log in')"); await page.waitForURL(/welcome/);
   await bar.locator("#title", { hasText: "Update" }).waitFor({ timeout: 8000 });
-  await bar.locator("#save").click(); await sleep(2000);
+  await sleep(600); await bar.locator("#save").click(); await sleep(2000);
   check("password update synced, old one kept in history", phone({ VAULT_TEST_PULL: "1" }).includes("ITEM Example work | work@example.com | brand-New-Secret-42 | 1"));
 
   await pop.reload(); await pop.waitForSelector("nav");

@@ -7,36 +7,68 @@ import SwiftUI
 /// things you read character by character: passwords, one-time codes, card numbers, recovery codes.
 /// On the Mac the original Plex Sans look is unchanged.
 enum Ink {
-    static let bg = Color(red: 0.043, green: 0.047, blue: 0.055)        // #0B0C0E
-    static let panel = Color(red: 0.071, green: 0.078, blue: 0.094)     // #121418
-    static let panelHi = Color(red: 0.106, green: 0.118, blue: 0.137)   // #1B1E23
+    // Each color has a dark value (Vault's own look) and a light one, for the Light or Match System
+    // appearance in Settings. Light values meet the same contrast as the dark ones (ContrastTests).
+    static let bg = pair(0x0B0C0E, 0xF3F1EC)
+    static let panel = pair(0x121418, 0xFFFFFF)
+    static let panelHi = pair(0x1B1E23, 0xE8E5DE)
     /// Grouped row surface on iPhone, one step up from the background.
-    static let row = Color(red: 0.086, green: 0.094, blue: 0.11)        // #16181C
-    static let line = Color(red: 0.165, green: 0.176, blue: 0.2)        // #2A2D33, dividers only
+    static let row = pair(0x16181C, 0xFFFFFF)
+    static let line = pair(0x2A2D33, 0xDCD8CF)                  // dividers only
     /// Borders of controls you type in or switch (fields, toggles): at least 3:1 against bg and panel.
-    /// With Increase Contrast it becomes `controlHigh`.
-    static let control = adaptive(Color(red: 0.384, green: 0.4, blue: 0.431), high: controlHigh)     // #62666E
-    static let controlHigh = Color(red: 0.6, green: 0.616, blue: 0.651) // #999DA6, Increase Contrast
-    static let mutedHigh = Color(red: 0.78, green: 0.77, blue: 0.745)   // #C7C4BE, Increase Contrast
-    static let text = Color(red: 0.91, green: 0.902, blue: 0.882)       // #E8E6E1
-    /// Secondary text. With Increase Contrast it is as bright as `mutedHigh`.
-    static let mid = adaptive(Color(red: 0.659, green: 0.647, blue: 0.62), high: Color(red: 0.8, green: 0.79, blue: 0.765))   // #A8A59E
+    /// Stronger with Increase Contrast.
+    static let control = pair(0x62666E, 0x7D7970, darkHigh: 0x999DA6, lightHigh: 0x57544D)
+    static let controlHigh = pair(0x999DA6, 0x57544D)
+    static let mutedHigh = pair(0xC7C4BE, 0x45423C)
+    static let text = pair(0xE8E6E1, 0x1B1C1F)
+    /// Secondary text. With Increase Contrast it is as strong as `mutedHigh`.
+    static let mid = pair(0xA8A59E, 0x57534C, darkHigh: 0xCCC9C3, lightHigh: 0x3F3C36)
     #if os(iOS)
-    static let muted = adaptive(Color(red: 0.62, green: 0.608, blue: 0.58), high: mutedHigh)       // #9E9B94, a touch lighter on iPhone
+    static let muted = pair(0x9E9B94, 0x625F58, darkHigh: 0xC7C4BE, lightHigh: 0x45423C)   // a touch lighter on iPhone
     #else
-    static let muted = adaptive(Color(red: 0.557, green: 0.545, blue: 0.518), high: mutedHigh)     // #8E8B84
+    static let muted = pair(0x8E8B84, 0x625F58, darkHigh: 0xC7C4BE, lightHigh: 0x45423C)
     #endif
-    static let amber = Color(red: 0.949, green: 0.647, blue: 0.255)     // #F2A541
-    static let amberFill = Color(red: 0.118, green: 0.09, blue: 0.051)  // #1E170D
-    static let amberLine = Color(red: 0.361, green: 0.263, blue: 0.125) // #5C4320
-    static let red = Color(red: 1, green: 0.541, blue: 0.478)           // #FF8A7A
-    static let green = Color(red: 0.55, green: 0.78, blue: 0.56)        // #8CC78F, "all good" only
+    /// The accent: text, icons and the primary button's fill (with `bg` as its text).
+    static let amber = pair(0xF2A541, 0x8A4F00)
+    static let amberFill = pair(0x1E170D, 0xFAEBD5)
+    static let amberLine = pair(0x5C4320, 0xE0B877)
+    static let red = pair(0xFF8A7A, 0xB42318)
+    static let green = pair(0x8CC78F, 0x2F6B33)                // "all good" only
+    /// The knob of a switch that is on, sitting on the amber track.
+    static let knobOn = pair(0xE8E6E1, 0xFFFFFF)
+
+    private static func rgb(_ hex: Int) -> (CGFloat, CGFloat, CGFloat) {
+        (CGFloat((hex >> 16) & 0xFF) / 255, CGFloat((hex >> 8) & 0xFF) / 255, CGFloat(hex & 0xFF) / 255)
+    }
+
+    /// A color with dark and light values, and optional stronger ones for Increase Contrast.
+    static func pair(_ dark: Int, _ light: Int, darkHigh: Int? = nil, lightHigh: Int? = nil) -> Color {
+        #if os(iOS)
+        func ui(_ h: Int) -> UIColor { let c = rgb(h); return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1) }
+        let d = ui(dark), l = ui(light), dh = ui(darkHigh ?? dark), lh = ui(lightHigh ?? light)
+        return Color(uiColor: UIColor { t in
+            let high = t.accessibilityContrast == .high
+            return t.userInterfaceStyle == .light ? (high ? lh : l) : (high ? dh : d)
+        })
+        #else
+        func ns(_ h: Int) -> NSColor { let c = rgb(h); return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1) }
+        let d = ns(dark), l = ns(light), dh = ns(darkHigh ?? dark), lh = ns(lightHigh ?? light)
+        return Color(nsColor: NSColor(name: nil) { app in
+            switch app.bestMatch(from: [.darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua]) {
+            case .aqua?: return l
+            case .accessibilityHighContrastAqua?: return lh
+            case .accessibilityHighContrastDarkAqua?: return dh
+            default: return d
+            }
+        })
+        #endif
+    }
 
     /// A color that switches to `high` when the system's Increase Contrast setting is on.
     static func adaptive(_ normal: Color, high: Color) -> Color {
         #if os(iOS)
         let n = UIColor(normal), h = UIColor(high)
-        return Color(uiColor: UIColor { $0.accessibilityContrast == .high ? h : n })
+        return Color(uiColor: UIColor { $0.accessibilityContrast == .high ? h.resolvedColor(with: $0) : n.resolvedColor(with: $0) })
         #else
         let n = NSColor(normal), h = NSColor(high)
         return Color(nsColor: NSColor(name: nil) { app in
@@ -44,6 +76,26 @@ enum Ink {
         })
         #endif
     }
+}
+
+/// Applies the appearance chosen in Settings, and follows changes to it at once.
+struct VaultAppearance: ViewModifier {
+    @AppStorage(Appearance.key) private var raw = Appearance.dark.rawValue
+    func body(content: Content) -> some View { content.preferredColorScheme((Appearance(rawValue: raw) ?? .dark).scheme) }
+}
+
+extension View {
+    func vaultAppearance() -> some View { modifier(VaultAppearance()) }
+}
+
+/// Dark (Vault's own look), Light, or whatever the device uses. Stored on this device only.
+enum Appearance: String, CaseIterable, Identifiable {
+    case dark, light, system
+    var id: String { rawValue }
+    static let key = "appearance"
+    var title: String { switch self { case .dark: String(localized: "Dark"); case .light: String(localized: "Light"); case .system: String(localized: "Match System") } }
+    var scheme: ColorScheme? { switch self { case .dark: .dark; case .light: .light; case .system: nil } }
+    static var current: Appearance { Appearance(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .dark }
 }
 
 extension View {
@@ -93,9 +145,9 @@ struct Eyebrow: View {
     init(_ text: String, color: Color = Ink.muted) { self.text = text; self.color = color }
     var body: some View {
         #if os(iOS)
-        Text(text).font(.footnote.weight(.medium)).foregroundStyle(color)
+        Text(LocalizedStringKey(text)).font(.footnote.weight(.medium)).foregroundStyle(color)
         #else
-        Text(text.uppercased()).font(.mono(11, .medium, relativeTo: .caption2)).tracking(1.2).foregroundStyle(color)
+        Text(LocalizedStringKey(text)).textCase(.uppercase).font(.mono(11, .medium, relativeTo: .caption2)).tracking(1.2).foregroundStyle(color)
         #endif
     }
 }
@@ -145,8 +197,8 @@ struct InkToggle: View {
         #if os(iOS)
         Toggle(isOn: $isOn) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.body).foregroundStyle(Ink.text)
-                if let detail { Text(detail).font(.footnote).foregroundStyle(Ink.muted) }
+                Text(LocalizedStringKey(label)).font(.body).foregroundStyle(Ink.text)
+                if let detail { Text(LocalizedStringKey(detail)).font(.footnote).foregroundStyle(Ink.muted) }
             }
         }
         .tint(Ink.amber)
@@ -154,8 +206,8 @@ struct InkToggle: View {
         Button { isOn.toggle() } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label).font(.plex(16)).foregroundStyle(Ink.text)
-                    if let detail { Text(detail).font(.plex(13)).foregroundStyle(Ink.muted) }
+                    Text(LocalizedStringKey(label)).font(.plex(16)).foregroundStyle(Ink.text)
+                    if let detail { Text(LocalizedStringKey(detail)).font(.plex(13)).foregroundStyle(Ink.muted) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 ZStack(alignment: isOn ? .trailing : .leading) {
@@ -170,7 +222,7 @@ struct InkToggle: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
+        .accessibilityLabel(LocalizedStringKey(label))
         .accessibilityValue(isOn ? "On" : "Off")
         .accessibilityAddTraits(.isButton)
         #endif
@@ -178,6 +230,23 @@ struct InkToggle: View {
 }
 
 /// Amber primary / outlined secondary buttons.
+/// A text-only button (an amber link line) whose whole 44 pt row is tappable, not just the words.
+struct TextLinkStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { LinkBody(configuration: configuration) }
+    private struct LinkBody: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var enabled
+        var body: some View {
+            configuration.label
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.6 : 1)
+        }
+    }
+}
+
 struct InkButtonStyle: ButtonStyle {
     enum Kind { case primary, accentOutline, secondary, destructive }
     var kind: Kind = .secondary
@@ -189,7 +258,7 @@ struct InkButtonStyle: ButtonStyle {
         configuration.label
             .font(.body.weight(.semibold))
             .multilineTextAlignment(.center)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 16).padding(.vertical, 8)
             .frame(maxWidth: .infinity).frame(minHeight: max(height, 50))
             .foregroundStyle(isEnabled ? fg : Ink.muted)
             .background(isEnabled ? bg : Ink.panelHi, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -231,7 +300,7 @@ struct Tag: View {
     let text: String
     var solid = true
     var body: some View {
-        Text(text).font(.mono(11, .medium, relativeTo: .caption2))
+        Text(LocalizedStringKey(text)).font(.mono(11, .medium, relativeTo: .caption2))
             .padding(.horizontal, 6).padding(.vertical, 3)
             .foregroundStyle(solid ? Ink.bg : Ink.amber)
             .background(solid ? Ink.amber : .clear, in: RoundedRectangle(cornerRadius: 3))
@@ -262,16 +331,18 @@ struct CapsButton: View {
     var body: some View {
         Button(action: action) {
             #if os(iOS)
-            Text(title).font(.body.weight(color == Ink.amber ? .semibold : .regular)).foregroundStyle(color)
+            Text(LocalizedStringKey(title)).font(.body.weight(color == Ink.amber ? .semibold : .regular)).foregroundStyle(color)
                 .lineLimit(1).fixedSize()
                 .padding(.horizontal, 8).frame(minHeight: 44)
             #else
-            Text(title.uppercased()).font(.mono(12, .medium)).tracking(1).foregroundStyle(color)
+            Text(verbatim: Bundle.main.localizedString(forKey: title, value: title, table: nil).uppercased()).font(.mono(12, .medium)).tracking(1).foregroundStyle(color)
                 .lineLimit(1).fixedSize()
                 .padding(.horizontal, 10).frame(minHeight: 44)
             #endif
         }
         .buttonStyle(.plain)
+        // Drawn in capitals on the Mac; read in ordinary case, so VoiceOver says a word, not letters.
+        .accessibilityLabel(LocalizedStringKey(title))
     }
 }
 
@@ -288,6 +359,8 @@ struct DialMark: View {
     var weight: CGFloat = 0.045
     /// How far in the index tick reaches (share of the inner radius): long on big marks so it reads as a pointer.
     var indexReach: CGFloat = 0.66
+    /// Which tick is the index (0 is twelve o'clock). Site tiles turn it so look-alike letters still differ.
+    var indexAt = 0
 
     var body: some View {
         Canvas { ctx, size in
@@ -299,7 +372,7 @@ struct DialMark: View {
             let litCount = Int((Double(ticks) * progress).rounded(.up))
             for i in 0..<ticks {
                 let a = Double(i) / Double(ticks) * 2 * .pi - .pi / 2
-                let isIndex = i == 0 && index != nil
+                let isIndex = i == indexAt % ticks && index != nil
                 let r0 = isIndex ? inner * indexReach : inner
                 var p = Path()
                 p.move(to: CGPoint(x: c.x + cos(a) * r0, y: c.y + sin(a) * r0))

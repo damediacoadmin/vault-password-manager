@@ -125,7 +125,7 @@ struct SyncPanel: View {
                         Button { confirmDelete = true } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(deleting ? "Deleting synced copy..." : "Delete synced copy").font(.plex(15)).foregroundStyle(Ink.red)
+                                    Text(deleting ? String(localized: "Deleting synced copy...") : String(localized: "Delete synced copy")).font(.plex(15)).foregroundStyle(Ink.red)
                                     Text("Remove your encrypted vault from the sync server").font(.plex(12)).foregroundStyle(Ink.muted)
                                 }
                                 Spacer()
@@ -143,6 +143,10 @@ struct SyncPanel: View {
                 }
             }
             if let deleteNote { Text(deleteNote).font(.plex(13)).foregroundStyle(Ink.mid) }
+            if !sync.enabled {
+                Eyebrow("Sync server").padding(.top, 6)
+                Panel { SyncServerField(sync: sync).textFieldStyle(.roundedBorder).buttonStyle(.plain).padding(16) }
+            }
         }
         .confirmationDialog("Delete the synced copy from the server?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete synced copy", role: .destructive) {
@@ -171,7 +175,7 @@ struct SyncPanel: View {
 
     private func deviceRow(_ d: SyncedDevice, me: Bool) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: d.platform == "Mac" ? "laptopcomputer" : d.platform == "Chrome" ? "globe" : "iphone").foregroundStyle(Ink.mid).frame(width: 20)
+            Image(systemName: d.platform == "Mac" ? "laptopcomputer" : d.platform == "Chrome" || d.platform == "Firefox" ? "globe" : d.platform == "iPad" ? "ipad" : "iphone").foregroundStyle(Ink.mid).frame(width: 20)
             Text(me ? "\(d.name) (this device)" : d.name).font(.plex(14)).foregroundStyle(Ink.text)
             Spacer()
             Text(me ? "now" : d.lastSeen.formatted(.relative(presentation: .named))).font(.mono(12)).foregroundStyle(Ink.muted)
@@ -307,6 +311,9 @@ struct SyncSections: View {
                 }
             }
         }
+        if !sync.enabled {
+            Section("Sync Server") { SyncServerField(sync: sync).listRowBackground(Ink.row) }
+        }
         Section("Devices and Keys") {
             #if VAULT_APP
             navRow("Link a Mac or Browser", "Scan the QR code on your Mac or in the Vault Chrome extension") { LinkTrace.start("Link a Mac or Browser opened"); screens.linking = true }
@@ -316,7 +323,7 @@ struct SyncSections: View {
             if sync.enabled && Sync.configured {
                 Button { screens.confirmDelete = true } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(screens.deleting ? "Deleting Synced Copy..." : "Delete Synced Copy").foregroundStyle(Ink.red)
+                        Text(screens.deleting ? String(localized: "Deleting Synced Copy...") : String(localized: "Delete Synced Copy")).foregroundStyle(Ink.red)
                         Text("Removes your encrypted vault from the sync server").font(.footnote).foregroundStyle(Ink.muted)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -341,8 +348,8 @@ struct SyncSections: View {
         Button(action: action) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(Ink.text)
-                    if let detail { Text(detail).font(.footnote).foregroundStyle(Ink.muted) }
+                    Text(LocalizedStringKey(title)).foregroundStyle(Ink.text)
+                    if let detail { Text(LocalizedStringKey(detail)).font(.footnote).foregroundStyle(Ink.muted) }
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
@@ -355,7 +362,7 @@ struct SyncSections: View {
 
     private func deviceRow(_ d: SyncedDevice, me: Bool) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: d.platform == "Mac" ? "laptopcomputer" : d.platform == "Chrome" ? "globe" : "iphone")
+            Image(systemName: d.platform == "Mac" ? "laptopcomputer" : d.platform == "Chrome" || d.platform == "Firefox" ? "globe" : d.platform == "iPad" ? "ipad" : "iphone")
                 .foregroundStyle(Ink.mid).frame(width: 24)
             Text(me ? "\(d.name) (this device)" : d.name).foregroundStyle(Ink.text)
             Spacer()
@@ -377,7 +384,7 @@ struct RotateVaultView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Eyebrow("Rotate vault key")
-            Text(result == nil ? "Replace your vault key and recovery code" : "Save your new recovery code")
+            Text(result == nil ? String(localized: "Replace your vault key and recovery code") : String(localized: "Save your new recovery code"))
                 .font(.plex(24, .semibold)).foregroundStyle(Ink.text)
             if let result {
                 Text(result.recoveryCode).font(.mono(18, .medium)).foregroundStyle(Ink.amber).textSelection(.enabled)
@@ -396,7 +403,7 @@ struct RotateVaultView: View {
                 if let error { Text(error).font(.plex(13)).foregroundStyle(Ink.red) }
                 HStack(spacing: 8) {
                     Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary))
-                    Button(working ? "Rotating..." : "Rotate key and code") {
+                    Button(working ? "Rotating..." : String(localized: "Rotate key and code")) {
                         working = true; error = nil
                         Task {
                             do { result = try await sync.rotate(master: master); master = "" }
@@ -410,7 +417,7 @@ struct RotateVaultView: View {
             Spacer(minLength: 0)
         }
         .padding(20).frame(minWidth: 380)
-        .background(Ink.bg).preferredColorScheme(.dark)
+        .background(Ink.bg).vaultAppearance()
         .interactiveDismissDisabled(result != nil)
     }
 }
@@ -426,8 +433,51 @@ struct JoinVaultView: View {
     @State private var error: String?
     @State private var scanning = false
     @State private var stepText = ""
+    /// What the server handed over, waiting for the person to confirm it is their latest copy.
+    @State private var preview: Sync.JoinPreview?
 
     var body: some View {
+        if let preview { confirm(preview) } else { form }
+    }
+
+    /// With only the recovery code, Vault cannot tell by itself whether this is the newest copy.
+    /// The date and device come from inside the sealed vault, so the person can judge.
+    private func confirm(_ p: Sync.JoinPreview) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Eyebrow("Check your vault")
+            Text("Is this your latest vault?").font(.plex(24, .semibold)).foregroundStyle(Ink.text)
+            VStack(alignment: .leading, spacing: 8) {
+                fact("Last changed", p.lastChange.map { "\($0.formatted(date: .abbreviated, time: .shortened)) (\($0.formatted(.relative(presentation: .named))))" } ?? "Unknown")
+                if let d = p.lastDevice { fact("Last used on", d) }
+                fact("Items", "\(p.itemCount)")
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Ink.panel, in: RoundedRectangle(cornerRadius: 8)).controlBorder(8)
+            Text("Joining with only the recovery code, Vault cannot check by itself that this is the newest copy. If you added or changed passwords after this date, tap Cancel: the sync server may be showing an older copy. Instead, link this device from one you already use (Settings, Link a Mac or Browser).")
+                .font(.plex(14)).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
+            if let error { Text(error).font(.plex(13)).foregroundStyle(Ink.red) }
+            HStack(spacing: 8) {
+                Button("Cancel") { preview = nil; master = ""; recovery = ""; done() }.buttonStyle(InkButtonStyle(kind: .secondary))
+                Button(working ? (stepText.isEmpty ? "Joining" : stepText) : "This Is My Latest Vault") { finish(p) }
+                    .buttonStyle(InkButtonStyle(kind: .primary)).disabled(working)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .frame(minWidth: 380)
+        .background(Ink.bg)
+        .vaultAppearance()
+    }
+
+    private func fact(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Eyebrow(label)
+            Text(value).font(.plex(16)).foregroundStyle(Ink.text).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: 14) {
             Eyebrow("Join a vault")
             Text("Use the same vault on this device.").font(.plex(24, .semibold)).foregroundStyle(Ink.text)
@@ -451,7 +501,7 @@ struct JoinVaultView: View {
         .padding(20)
         .frame(minWidth: 380)
         .background(Ink.bg)
-        .preferredColorScheme(.dark)
+        .vaultAppearance()
         #if os(iOS) && VAULT_APP
         .dismissesKeyboard()
         #endif
@@ -475,17 +525,28 @@ struct JoinVaultView: View {
                 .textFieldStyle(.plain).font(.mono(16)).foregroundStyle(Ink.text).autocorrectionDisabled()
                 .padding(.horizontal, 14).frame(height: 48)
                 .background(Ink.panel, in: RoundedRectangle(cornerRadius: 6)).controlBorder(6)
+                .accessibilityLabel(LocalizedStringKey(label))
         }
     }
 
     private func join() {
         working = true; error = nil
+        let rc = recovery
+        Task {
+            do { preview = try await Sync.prepareJoin(code: code, recoveryCode: rc) { stepText = $0 } }
+            catch { self.error = error.localizedDescription }
+            working = false; stepText = ""
+        }
+    }
+
+    private func finish(_ p: Sync.JoinPreview) {
+        working = true; error = nil
         let pw = master, rc = recovery
         Task {
             do {
-                try await Sync.join(code: code, recoveryCode: rc, master: pw, store: store, useBiometrics: true) { stepText = $0 }
+                try await Sync.finishJoin(p, recoveryCode: rc, master: pw, store: store, useBiometrics: true) { stepText = $0 }
                 sync?.setEnabled(true)
-                master = ""; recovery = ""
+                master = ""; recovery = ""; preview = nil
                 done()
             } catch { self.error = error.localizedDescription }
             working = false
@@ -561,7 +622,7 @@ struct LinkChromeView: View {
                               return nil
                           },
                           alternative: nil) { s in
-                if let s, let r = DeviceLink.parse(s) { LinkTrace.add(r.kind == .chrome ? "Chrome code accepted" : "Mac code accepted"); flow.startMac(r, deviceName: UIDevice.current.name) }
+                if let s, let r = DeviceLink.parse(s) { LinkTrace.add(r.kind == .chrome ? String(localized: "Chrome code accepted") : String(localized: "Mac code accepted")); flow.startMac(r, deviceName: UIDevice.current.name) }
                 else if let s, let r = ChromeLink.parse(s) { LinkTrace.add("Chrome code accepted"); flow.request = r }
                 else { done() }
             }
@@ -574,9 +635,9 @@ struct LinkChromeView: View {
         let chrome = m.kind == .chrome
         let other = chrome ? "Chrome" : "your Mac"
         return VStack(alignment: .leading, spacing: 0) {
-            HStack { Eyebrow(chrome ? "Link Chrome" : "Link a Mac"); Spacer(); CapsButton("Close", color: Ink.text, action: done) }
+            HStack { Eyebrow(chrome ? String(localized: "Link Chrome") : String(localized: "Link a Mac")); Spacer(); CapsButton("Close", color: Ink.text, action: done) }
             Spacer()
-            Text(flow.sentToMac ? (chrome ? "Finish in Chrome" : "Finish on your Mac") : (chrome ? "Link Chrome?" : "Link \"\(m.name)\"?"))
+            Text(flow.sentToMac ? (chrome ? String(localized: "Finish in Chrome") : String(localized: "Finish on your Mac")) : (chrome ? String(localized: "Link Chrome?") : String(localized: "Link \"\(m.name)\"?")))
                 .font(.plex(30, .semibold, relativeTo: .largeTitle)).foregroundStyle(Ink.text)
                 .fixedSize(horizontal: false, vertical: true)
             if let n = flow.number {
@@ -606,7 +667,7 @@ struct LinkChromeView: View {
                 Button("Done", action: done).buttonStyle(InkButtonStyle(kind: .primary, height: 52))
             } else {
                 if flow.number != nil {
-                    Button(flow.working ? "Linking..." : "They Match, Link with \(VaultCrypto.biometryName())") { linkMac() }
+                    Button(flow.working ? "Linking..." : String(localized: "They Match, Link with \(VaultCrypto.biometryName())")) { linkMac() }
                         .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(flow.working)
                 }
                 Button("Cancel") { flow.cancel(); done() }.buttonStyle(InkButtonStyle(kind: .secondary, height: 52)).padding(.top, 10)
@@ -614,7 +675,7 @@ struct LinkChromeView: View {
         }
         .padding(16)
         .background(Ink.bg.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .vaultAppearance()
     }
 
     private func authenticate(_ reason: String) async throws {
@@ -649,7 +710,7 @@ struct LinkChromeView: View {
                 LinkTrace.add("Face ID passed")
                 try await vaultOnServer()
                 try await sender.send(store: store, deviceName: UIDevice.current.name)
-                LinkTrace.add(flow.macRequest?.kind == .chrome ? "Sent to Chrome" : "Sent to the Mac")
+                LinkTrace.add(flow.macRequest?.kind == .chrome ? String(localized: "Sent to Chrome") : String(localized: "Sent to the Mac"))
                 flow.sentToMac = true
             } catch VaultError.cancelled { LinkTrace.add("Face ID cancelled")
             } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel { LinkTrace.add("Face ID cancelled")
@@ -664,7 +725,7 @@ struct LinkChromeView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack { Eyebrow("Link Chrome"); Spacer(); CapsButton("Close", color: Ink.text, action: done) }
             Spacer()
-            Text(flow.confirmationCode == nil ? "Link Chrome to your vault?" : "Confirm in Chrome")
+            Text(flow.confirmationCode == nil ? String(localized: "Link Chrome to your vault?") : String(localized: "Confirm in Chrome"))
                 .font(.plex(30, .semibold, relativeTo: .largeTitle)).foregroundStyle(Ink.text)
                 .fixedSize(horizontal: false, vertical: true)
             Text(flow.confirmationCode != nil
@@ -689,14 +750,14 @@ struct LinkChromeView: View {
             if flow.confirmationCode != nil {
                 Button("Done", action: done).buttonStyle(InkButtonStyle(kind: .primary, height: 52))
             } else {
-                Button(flow.working ? "Linking..." : "Link with \(VaultCrypto.biometryName())") { linkChrome() }
+                Button(flow.working ? "Linking..." : String(localized: "Link with \(VaultCrypto.biometryName())")) { linkChrome() }
                     .buttonStyle(InkButtonStyle(kind: .primary, height: 52)).disabled(flow.working || flow.browserCode.filter(\.isHexDigit).count != 16)
                 Button("Cancel", action: done).buttonStyle(InkButtonStyle(kind: .secondary, height: 52)).padding(.top, 10)
             }
         }
         .padding(16)
         .background(Ink.bg.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .vaultAppearance()
     }
 
     private func linkChrome() {
@@ -710,7 +771,7 @@ struct LinkChromeView: View {
             do {
                 try await authenticate("link Chrome to your vault")
                 await sync.syncAndWait()
-                flow.confirmationCode = try await ChromeLink.send(r, browserCode: flow.browserCode, store: store, deviceName: "iPhone")
+                flow.confirmationCode = try await ChromeLink.send(r, browserCode: flow.browserCode, store: store, deviceName: Sync.thisDevice.platform)
             } catch VaultError.cancelled { LinkTrace.add("Face ID cancelled")
             } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel { LinkTrace.add("Face ID cancelled")
             } catch { LinkTrace.add("Link failed: \(error.localizedDescription)"); flow.error = error.localizedDescription }
@@ -719,3 +780,55 @@ struct LinkChromeView: View {
     }
 }
 #endif
+
+/// Your own sync server. Only while sync is off, so a vault never ends up split across two servers.
+struct SyncServerField: View {
+    @ObservedObject var sync: Sync
+    @State private var text = UserDefaults.standard.string(forKey: Sync.customServerKey) ?? ""
+    @State private var note: String?
+    @State private var signup = UserDefaults.standard.string(forKey: Sync.signupCodeKey) ?? ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Sync server", text: $text, prompt: Text("Built-in server").foregroundStyle(Ink.muted))
+                #if os(iOS)
+                .keyboardType(.URL).textInputAutocapitalization(.never)
+                #endif
+                .autocorrectionDisabled()
+                .foregroundStyle(Ink.text)
+                .onSubmit(save)
+                .disabled(sync.enabled)
+            if !text.isEmpty {
+                SecureField("Sign-up code", text: $signup, prompt: Text("Sign-up code, if your server asks").foregroundStyle(Ink.muted))
+                    .autocorrectionDisabled()
+                    .foregroundStyle(Ink.text)
+                    .onSubmit(save)
+                    .disabled(sync.enabled)
+            }
+            if !text.isEmpty || UserDefaults.standard.string(forKey: Sync.customServerKey) != nil { HStack {
+                Button(text.isEmpty ? String(localized: "Use Built-in Server") : String(localized: "Save Server"), action: save).disabled(sync.enabled)
+                    .foregroundStyle(Ink.amber)
+                Spacer()
+            } }
+            Text(note ?? (sync.enabled ? String(localized: "Turn sync off to change the server.") : String(localized: "Run your own copy of Vault's sync server (it is in the source code) and enter its https address. Set the same server on every device. Takes effect the next time Vault opens.")))
+                .font(.footnote).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func save() {
+        let code = signup.trimmingCharacters(in: .whitespacesAndNewlines)
+        if code.isEmpty || text.trimmingCharacters(in: .whitespaces).isEmpty { UserDefaults.standard.removeObject(forKey: Sync.signupCodeKey) }
+        else { UserDefaults.standard.set(code, forKey: Sync.signupCodeKey) }
+        if text.trimmingCharacters(in: .whitespaces).isEmpty {
+            signup = ""
+            UserDefaults.standard.removeObject(forKey: Sync.customServerKey)
+            note = String(localized: "Vault will use its built-in server the next time it opens.")
+            return
+        }
+        guard let url = Sync.customServer(text) else { note = String(localized: "That address can't be used. It must start with https:// and name a server."); return }
+        UserDefaults.standard.set(url.absoluteString, forKey: Sync.customServerKey)
+        text = url.absoluteString
+        note = String(localized: "Saved. Quit and reopen Vault to start using it.")
+    }
+}

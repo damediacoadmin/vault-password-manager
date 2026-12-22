@@ -7,14 +7,17 @@ options:
     iOS: "17.0"
     macOS: "14.0"
   createIntermediateGroups: true
+  developmentLanguage: en
 settings:
   base:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.1"
-    CURRENT_PROJECT_VERSION: "11"
+    CURRENT_PROJECT_VERSION: "13"
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: targeted
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
 targets:
   Vault:
     type: application
@@ -31,7 +34,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: iOS/Resources/Vault.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
     dependencies:
       - target: VaultAutoFill
@@ -51,7 +54,7 @@ targets:
         PRODUCT_NAME: VaultAutoFill
         INFOPLIST_FILE: AutoFill/iOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: AutoFill/iOS/AutoFill.entitlements
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
   VaultTests:
     type: bundle.unit-test
     platform: iOS
@@ -99,6 +102,27 @@ targets:
       - target: vault-chrome
         copy:
           destination: executables
+      - target: VaultSafari
+  VaultSafari:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Safari
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.damediaco.vault.mac.safari
+        PRODUCT_NAME: VaultSafari
+        INFOPLIST_FILE: Safari/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Safari/Safari.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      - name: Copy the web extension
+        script: '"$SRCROOT/scripts/build-safari-extension.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"'
+        basedOnDependencyAnalysis: false
+        # Declared so Xcode signs the extension again after the files change (manifest.json is rewritten every run).
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/manifest.json
   VaultAutoFillMac:
     type: app-extension
     platform: macOS

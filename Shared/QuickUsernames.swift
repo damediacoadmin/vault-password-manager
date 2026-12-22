@@ -78,8 +78,13 @@ struct UsernameChips: View {
                                 .background(username == u ? Ink.amber : Ink.panel, in: RoundedRectangle(cornerRadius: 6))
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(username == u ? Ink.amber : Ink.line))
                                 #endif
+                                #if os(iOS)
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                                #endif
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Use username \(u)")
+                        .accessibilityAddTraits(username == u ? .isSelected : [])
                     }
                 }
                 .padding(.horizontal, inset).padding(.bottom, inset == 0 ? 2 : 10)

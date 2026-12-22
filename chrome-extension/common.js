@@ -1,5 +1,7 @@
 // Small helpers shared by the extension pages.
-const send = (msg) => chrome.runtime.sendMessage(msg).catch(() => ({ ok: false, error: "Vault extension restarted. Try again." }));
+// The same extension runs in Chrome, Firefox and Safari; words on screen name the one it is in.
+const BROWSER = location.protocol === "moz-extension:" ? "Firefox" : location.protocol === "safari-web-extension:" ? "Safari" : "Chrome";
+const send = (msg) => chrome.runtime.sendMessage(msg).catch(() => ({ ok: false, error: T("Vault extension restarted. Try again.") }));
 const $ = (s, el = document) => el.querySelector(s);
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -34,6 +36,27 @@ function toast(text) {
 // the background worker sets an alarm and empties the clipboard from a hidden offscreen page.
 async function copySecret(value, label) {
   await navigator.clipboard.writeText(value);
-  toast(`${label} copied`);
+  toast(T("{0} copied", T(label)));
   send({ type: "clipboard-copied" });
 }
+
+// Clickjacking guard for the frames Vault draws on web pages (the login list and the save bar). A page
+// could cover them, make them see-through, or slip them under the pointer just before a click. Clicks
+// and keys count only once the frame has been on screen, uncovered and fully opaque, for half a second.
+// Chrome reports that directly (IntersectionObserver v2). Firefox and Safari do not, so there only the
+// half second since the frame last came into view applies.
+const Shown = (() => {
+  const v2 = typeof IntersectionObserverEntry !== "undefined" && "isVisible" in IntersectionObserverEntry.prototype;
+  let since = performance.now(), visible = !v2;
+  try {
+    new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        const now = v2 ? e.isVisible : e.isIntersecting;
+        if (now && !visible) since = performance.now();
+        visible = now;
+      }
+    }, { trackVisibility: true, delay: 100, threshold: [0] }).observe(document.documentElement);
+  } catch { /* no observer: time since load only */ }
+  // restart(): new content under the pointer (the list filled in, the bar's words set) waits again.
+  return { ok: () => visible && performance.now() - since >= 500, restart: () => { since = performance.now(); } };
+})();

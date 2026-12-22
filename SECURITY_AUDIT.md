@@ -254,12 +254,82 @@ Chrome before They Match or after Cancel, Chrome unlocks with the iPhone's maste
 logins, no Face ID wrap reaches Chrome, an eavesdropper cannot open the hello, a racer leaves the
 iPhone with no number, a package from another key is refused, and an expired code is refused.
 
+### Joining with only the recovery code (December 2026)
+
+A brand new device that has only the paper recovery code has no trusted record of the newest
+version, so a sync server could hand it an older copy (finding 12). There is no sound way to fix this
+with cryptography alone: anything the server once stored, it can store again, including a signed or
+sealed "newest version" marker, and the new device has nothing to compare it with. Only an existing
+device or the owner knows what is newest.
+
+What the app does now (`Sync.prepareJoin` and `Sync.finishJoin`, `JoinVaultView`): the join stops
+after opening the copy and before saving anything, and shows when it last changed, on which device,
+and how many items it holds. These come from inside the sealed copy (item, deletion and device dates),
+so the server cannot change them; it can only hand over an older copy, which then shows an older date.
+The screen says plainly that Vault cannot check this by itself and that, if the owner changed
+passwords after that date, they should cancel and link from a device they already use (the QR link
+carries the iPhone's newest-version marker and is checked automatically). After a confirmed join the
+device pins that version like any other device, so it refuses anything older from then on.
+
+Tests: `DeviceLinkTests.testRecoveryJoinPreviewsBeforeSaving` (nothing is saved before the person
+confirms; the shown date is the newest change; the confirmed step saves that copy and unlocks) and
+`testLastChangeIsTheNewestDateInsideTheCopy`. Remaining limit: an owner who does not remember when
+they last changed anything can still be shown an old copy and accept it.
+
+### Photos and files (December 2026)
+
+Files kept with an item are sealed on the device before they leave it: each file gets its own random
+256-bit key, is cut into chunks of up to 1 MB, and each chunk is sealed with AES-256-GCM, bound to the
+file's ID, its position and the chunk count, so chunks cannot be swapped, reordered or cut short
+without failing. The file's key, name, type, size and SHA-256 live only inside the sealed vault. The
+server stores the sealed chunks under random IDs; it learns how many chunks a vault has and their
+sizes, nothing else.
+
+On the server (`sync-worker`): chunks need the vault's own token to read, write, list or delete; each
+is written once and never replaced; one chunk is at most 1.5 MiB of text; a vault holds at most
+250 MiB; retiring a vault deletes its chunks. The apps allow 10 MB a file, 20 files an item and
+180 MB a vault. Chunks go up before the vault that refers to them. Removed files stay 30 days (like
+the Trash) so other devices catch up, then go; once a day a device deletes server chunks that no item
+has referred to for a day. Backups carry the sealed chunks, and restoring queues them for upload.
+Erase removes them from the device. Opened files are written to a private temporary folder and
+removed when the preview closes or the vault locks.
+
+Tests: `AttachmentTests` (sealing, tamper, limits, names, removal and expiry, older vaults, backup
+and restore, upload, download on a second device, clean-up on the server) and
+`e2e/security_worker_files_test.mjs`. Known limit: a device still on build 11 or older does not know
+about files, and editing an item there drops that item's files.
+
+### Smaller changes in the same round (December 2026)
+
+- **Clickjacking.** The login list and the save bar that Vault draws on web pages ignore clicks and
+  Enter until they have been on screen, uncovered and fully opaque for half a second (Chrome's
+  IntersectionObserver v2 reports that; Firefox and Safari do not, so there only the half second since
+  the frame came into view applies). Tested: a click the instant the list appears, and a click on a
+  list the page made see-through, both do nothing.
+- **Website icons** are off unless turned on. When on, each site is asked directly for its own icon
+  (no third-party icon service), on a cookie-less, cache-less connection, at most 300 KB, https only,
+  never for IP addresses or local names, and icons are kept in memory only.
+- **Own sync server.** Any https address can be set while sync is off; it never weakens the
+  encryption, because the server only ever stores sealed data. Not usable with the browser add-ons,
+  which keep their built-in server.
+- **Unused vaults** are deleted by the sync server after 400 days with no device reading or writing
+  them (with their files). A returning device uploads its copy again. Tested with a short time.
+- **Master passwords** need 12 characters and an estimated 50 bits; "password1234" or a keyboard row
+  is refused.
+- **Password checks** before export, rotation and erase now run off the main thread, with the same
+  wrong-try limits.
+- **Erase** also removes the custom server choice, lock-after choice, website icons and opened file
+  copies.
+- **Field-level merge** for sync is designed and built but not switched on; see
+  `SYNC_MERGE_DESIGN.md`.
+
 ### Not built
 
-No Android, Windows or Linux app; no Firefox or Safari extension; no sharing or emergency access; no
-attachments; no counter-based (HOTP) codes; no passkeys from export files. The Mac app is not
-notarized yet (`scripts/release-mac.sh --notarize <profile>` does it). Physical-device checks of
-AutoFill, QR linking and recovery are still to do.
+No Android, Windows or Linux app; no Safari extension; no sign-up token for self-hosted servers; no
+sharing or emergency access; no
+counter-based (HOTP) codes; no passkeys from export files. The Firefox add-on is built from the Chrome
+code but not yet signed by Mozilla. The Mac app is notarized (build 11). Physical-device checks of
+AutoFill and recovery are still to do; QR linking was confirmed on the owner's iPhone and Mac.
 
 **Vault has still not had an independent security audit.** These reviews were done with an AI
 assistant on synthetic data. Treat them as a careful self-review, not as an audit.

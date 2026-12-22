@@ -15,7 +15,7 @@ struct VaultMacApp: App {
                 .environmentObject(delegate.sync)
                 .onChange(of: delegate.store.state) { _, s in if s == .unlocked { CredentialIdentities.sync(delegate.store.items); Task { await delegate.sync.syncNow() } } }
                 .frame(minWidth: 860, minHeight: 560)
-                .preferredColorScheme(.dark)
+                .vaultAppearance()
                 .receivesCredentialExchange()
                 .tint(Ink.amber)
         }

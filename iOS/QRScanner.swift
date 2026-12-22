@@ -6,7 +6,7 @@ import AVFoundation
 /// the code's contents, so a failed scan can be explained from Settings.
 struct QRScannerView: View {
     var title = "Scan 2FA QR code"
-    var hint = "On the site's security page, turn two-factor on and point the camera at its QR code."
+    var hint = String(localized: "On the site's security page, turn two-factor on and point the camera at its QR code.")
     var accept: (String) -> Bool = { $0.lowercased().hasPrefix("otpauth://") && TOTP($0) != nil }
     /// What to say when the camera sees a QR code this screen does not take. Nil gives a general note.
     var explain: (String) -> String? = { _ in nil }
@@ -38,7 +38,7 @@ struct QRScannerView: View {
             default:
                 VStack(spacing: 14) {
                     Text("Vault can't use the camera.").font(.plex(17, .medium)).foregroundStyle(Ink.text)
-                    Text(access == .restricted ? "The camera is restricted on this iPhone, for example by Screen Time."
+                    Text(access == .restricted ? "The camera is restricted on this \(Device.word), for example by Screen Time."
                                                : "Turn on Camera for Vault in Settings to scan QR codes.")
                         .font(.plex(15)).foregroundStyle(Ink.mid).multilineTextAlignment(.center)
                     if access == .denied, let url = URL(string: UIApplication.openSettingsURLString) {
@@ -56,7 +56,7 @@ struct QRScannerView: View {
                             Image(systemName: torch ? "flashlight.on.fill" : "flashlight.off.fill").foregroundStyle(Ink.text)
                                 .frame(width: 44, height: 44)
                         }
-                        .accessibilityLabel(torch ? "Turn light off" : "Turn light on")
+                        .accessibilityLabel(torch ? String(localized: "Turn light off") : String(localized: "Turn light on"))
                     }
                     CapsButton("Cancel", color: Ink.text) { LinkTrace.add("Scanner closed"); onResult(nil) }
                 }
@@ -168,7 +168,7 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         queue.async { [session] in
             session.startRunning()
             let running = session.isRunning
-            DispatchQueue.main.async { LinkTrace.add(running ? "Camera running" : "Camera did not start") }
+            DispatchQueue.main.async { LinkTrace.add(running ? String(localized: "Camera running") : String(localized: "Camera did not start")) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
             guard let self, !self.done, !self.sawAny else { return }

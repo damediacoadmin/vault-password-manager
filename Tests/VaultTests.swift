@@ -3,6 +3,81 @@ import CryptoKit
 @testable import Vault
 
 final class VaultTests: XCTestCase {
+    func testSaveIsTheSameOnEveryDevice() {
+        var it = VaultItem(kind: .login, title: "", username: "me", password: "old-Pass-1-word")
+        it.fields = [.init(label: "Note", value: ""), .init(label: "PIN", value: "1234")]
+        it.collection = "  Work "
+        let saved = VaultItem.finishedEdit(it, password: "new-Pass-2-word", websites: ["https://accounts.example.com/login", ""], apps: ["app:com.example"])
+        XCTAssertEqual(saved.password, "new-Pass-2-word")
+        XCTAssertEqual(saved.history.first?.password, "old-Pass-1-word", "the old password is kept in history")
+        XCTAssertEqual(saved.title, "example.com", "an untitled login takes the site's name")
+        XCTAssertTrue(saved.urls.contains("app:com.example"))
+        XCTAssertEqual(saved.fields.map(\.label), ["PIN"], "empty fields are dropped")
+        XCTAssertEqual(saved.collection, "Work")
+    }
+
+    func testCustomSyncServerAddress() {
+        XCTAssertEqual(Sync.customServer("https://sync.example.com")?.absoluteString, "https://sync.example.com/vault-sync/v/")
+        XCTAssertEqual(Sync.customServer(" https://example.com/vault-sync ")?.absoluteString, "https://example.com/vault-sync/v/")
+        XCTAssertEqual(Sync.customServer("https://example.com/vault-sync/v/")?.absoluteString, "https://example.com/vault-sync/v/")
+        for bad in ["http://example.com", "example.com", "https://localhost", "https://me:pw@example.com", "https://example.com/?x=1", "ftp://example.com", ""] {
+            XCTAssertNil(Sync.customServer(bad), bad)
+        }
+    }
+
+    func testTagsFilterAndSearch() {
+        var a = VaultItem(kind: .login, title: "Airline"); a.collection = "Travel"; a.tags = VaultItem.tags(from: "family, #Points, family")
+        var b = VaultItem(kind: .login, title: "Bank"); b.tags = ["travel"]
+        let c = VaultItem(kind: .note, title: "Groceries")
+        XCTAssertEqual(a.tags, ["family", "Points"], "split on commas, # dropped, repeats removed")
+        XCTAssertEqual(a.labels, ["Travel", "family", "Points"])
+        let index = HomeIndex([a, b, c], breached: [])
+        XCTAssertEqual(index.collections, ["family", "Points", "Travel"], "travel and Travel shown once")
+        XCTAssertEqual(Set(index.items(sort: .name, collection: "Travel", query: "").map(\.title)), ["Airline", "Bank"])
+        XCTAssertEqual(index.items(sort: .name, collection: nil, query: "#poi").map(\.title), ["Airline"])
+        XCTAssertEqual(index.items(sort: .name, collection: nil, query: "family").map(\.title), ["Airline"])
+        XCTAssertNil(VaultItem.tags(from: " , ,"))
+        let data = try! JSONEncoder().encode(a)
+        XCTAssertEqual(try! JSONDecoder().decode(VaultItem.self, from: data).tags, ["family", "Points"])
+    }
+
+    func testTilesTellLookAlikeSitesApart() {
+        XCTAssertEqual(Monogram.initials("GitHub"), "Gh")
+        XCTAssertEqual(Monogram.initials("Gmail"), "Gm")
+        XCTAssertEqual(Monogram.initials("Google Personal"), "GP")
+        XCTAssertNotEqual(Monogram.initials("Google"), Monogram.initials("GoDaddy"))
+        var a = VaultItem(kind: .login, title: "Google"); a.urls = ["https://google.com"]
+        var b = VaultItem(kind: .login, title: "Gusto"); b.urls = ["https://gusto.com"]
+        var c = VaultItem(kind: .login, title: "Google Work"); c.urls = ["https://accounts.google.com"]
+        XCTAssertNotEqual(Monogram.dialSpot(a), Monogram.dialSpot(b))
+        XCTAssertEqual(Monogram.dialSpot(a), Monogram.dialSpot(c), "same site, same spot")
+        XCTAssertFalse(SiteIcons.fetchable("192.168.1.1"))
+        XCTAssertFalse(SiteIcons.fetchable("printer.local"))
+        XCTAssertFalse(SiteIcons.fetchable("localhost"))
+        XCTAssertTrue(SiteIcons.fetchable("github.com"))
+    }
+
+    func testLockAfterChoiceSyncsNewestWins() {
+        var a = VaultPayload(), b = VaultPayload()
+        a.autoLockSeconds = 60; a.autoLockChanged = Date(timeIntervalSince1970: 1000)
+        b.autoLockSeconds = 900; b.autoLockChanged = Date(timeIntervalSince1970: 2000)
+        XCTAssertEqual(Sync.merge(a, b).autoLockSeconds, 900, "the newer choice from the other iPhone wins")
+        XCTAssertEqual(Sync.merge(b, a).autoLockSeconds, 900, "and an older one does not undo it")
+        var old = VaultPayload(); old.autoLockSeconds = 0   // from a build before this setting synced
+        XCTAssertEqual(Sync.merge(b, old).autoLockSeconds, 900)
+    }
+
+    func testMasterPasswordRuleNeedsLengthAndStrength() {
+        for weak in ["short-1", "aaaaaaaaaaaa", "password1234", "qwertyuiop12", "111111111111111"] {
+            XCTAssertFalse(PasswordGenerator.masterOK(weak), weak)
+            XCTAssertNotNil(PasswordGenerator.masterProblem(weak), weak)
+        }
+        for ok in ["tidal mango orbit lantern", "harbor-Tangle-7-orbit", "correcthorse", "Summer-Ridge-48!"] {
+            XCTAssertTrue(PasswordGenerator.masterOK(ok), ok)
+            XCTAssertNil(PasswordGenerator.masterProblem(ok), ok)
+        }
+    }
+
     func testTOTPMatchesRFC6238() {
         // RFC 6238 test secret "12345678901234567890", SHA1, 8 digits, T = 59s -> 94287082
         let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"

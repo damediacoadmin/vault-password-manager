@@ -6,6 +6,8 @@
 	<string>$(AppIdentifierPrefix)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array><string>en</string><string>es</string></array>
 	<key>CFBundleDisplayName</key>
 	<string>Vault</string>
 	<key>CFBundleExecutable</key>
@@ -27,7 +29,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Vault uses the camera only to scan two-factor QR codes, payment cards and driver's licenses. It reads them on this iPhone. Nothing is recorded or sent.</string>
+	<string>Vault uses the camera only to scan two-factor QR codes, payment cards and driver's licenses. It reads them on this device. Nothing is recorded or sent.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Vault uses Face ID to unlock your passwords.</string>
 	<key>NSUserActivityTypes</key>

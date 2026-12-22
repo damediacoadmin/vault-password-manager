@@ -33,7 +33,7 @@ struct CardScannerView: View {
             }
             VStack {
                 HStack {
-                    Eyebrow(mode == .card ? "Scan card" : "Scan driver's license", color: Ink.text)
+                    Eyebrow(mode == .card ? String(localized: "Scan card") : String(localized: "Scan driver's license"), color: Ink.text)
                     Spacer()
                     CapsButton("Cancel", color: Ink.text, action: onCancel)
                 }
@@ -58,7 +58,7 @@ struct CardScannerView: View {
         let first = found == nil
         if let f = found, f.expires != nil, f.name != nil { return }
         found = r
-        hint = "Got the \(r.brand) number ending in \(r.last4). Hold still…"
+        hint = String(localized: "Got the \(r.brand) number ending in \(r.last4). Hold still…")
         if r.expires != nil && r.name != nil { finish() }
         else if first { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { finish() } }
     }

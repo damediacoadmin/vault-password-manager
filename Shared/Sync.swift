@@ -1,5 +1,8 @@
 import Foundation
 import CryptoKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct SyncCheckpoint: Codable {
     var id: String
@@ -22,9 +25,35 @@ final class Sync: ObservableObject {
                ["127.0.0.1", "localhost", "::1"].contains(url.host ?? ""), value.hasSuffix("/v/") { return url }
             return URL(string: "https://sync.invalid/v/")!
         }
+        if let custom = UserDefaults.standard.string(forKey: customServerKey), let url = customServer(custom) { return url }
+        return builtInServer
+    }()
+    static let builtInServer: URL = {
         let s = (Bundle.main.object(forInfoDictionaryKey: "VaultSyncURL") as? String) ?? ""
         return URL(string: s.isEmpty || s.hasPrefix("$(") ? "https://sync.invalid/v/" : s)!
     }()
+
+    /// Your own sync server instead of the built-in one (Settings, while sync is off). Read once at launch.
+    nonisolated static let customServerKey = "customSyncServer"
+    /// A sign-up code for your own server, if it asks for one (only needed to create a new vault there).
+    nonisolated static let signupCodeKey = "syncSignupCode"
+
+    /// A server address you typed, made into the form Vault uses, or nil if it is not acceptable:
+    /// https only, a real host name, no password, query or fragment. "https://sync.example.com" and
+    /// "https://example.com/vault-sync/" both become ".../vault-sync/v/".
+    nonisolated static func customServer(_ raw: String) -> URL? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, var c = URLComponents(string: s), c.scheme?.lowercased() == "https",
+              let host = c.host, host.contains("."), c.user == nil, c.password == nil, c.query == nil, c.fragment == nil
+        else { return nil }
+        c.scheme = "https"
+        var path = c.path
+        if !path.hasSuffix("/") { path += "/" }
+        if path.hasSuffix("/v/") { } else if path.hasSuffix("/vault-sync/") { path += "v/" } else { path += "vault-sync/v/" }
+        c.path = path
+        s = c.string ?? ""
+        return URL(string: s)
+    }
     static var configured: Bool { base.host != "sync.invalid" }
 
     static let enabledKey = TestMode.isOn ? "testSyncEnabled" + TestMode.slot : "syncEnabled"
@@ -44,7 +73,8 @@ final class Sync: ObservableObject {
     }
     static var thisDevice: SyncedDevice {
         #if os(iOS)
-        return SyncedDevice(id: deviceID, name: "iPhone", platform: "iPhone", lastSeen: Date())
+        let word = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        return SyncedDevice(id: deviceID, name: word, platform: word, lastSeen: Date())
         #else
         return SyncedDevice(id: deviceID, name: Host.current().localizedName ?? "Mac", platform: "Mac", lastSeen: Date())
         #endif
@@ -59,12 +89,12 @@ final class Sync: ObservableObject {
     /// Short line for headers: "SYNCED 4:12 PM · 2 DEVICES".
     var summary: String {
         switch state {
-        case .off: return "Sync off"
-        case .syncing: return "Syncing"
-        case .offline: return "Offline"
+        case .off: return String(localized: "Sync off")
+        case .syncing: return String(localized: "Syncing")
+        case .offline: return String(localized: "Offline")
         case .synced:
             let n = otherDevices.count + 1
-            return "Synced \((lastSynced ?? Date()).formatted(date: .omitted, time: .shortened)) · \(n) device\(n == 1 ? "" : "s")"
+            return String(AttributedString(localized: "Synced \((lastSynced ?? Date()).formatted(date: .omitted, time: .shortened)) · ^[\(n) device](inflect: true)").characters)
         }
     }
 
@@ -86,13 +116,14 @@ final class Sync: ObservableObject {
     private var busy = false
 
     enum SyncError: LocalizedError {
-        case rollback, retired, wouldEmpty, tooLarge
+        case rollback, retired, wouldEmpty, tooLarge, signupRequired
         var errorDescription: String? {
             switch self {
-            case .tooLarge: return "Your vault is too large to sync (the limit is about 4 MB). Remove large notes or attachments, then try again."
-            case .wouldEmpty: return "Sync paused: this device would remove most of your synced items. Nothing was sent."
-            case .rollback: return "Rollback detected. The sync server returned an older or mismatched vault."
-            case .retired: return "This vault copy was retired. Rejoin from an active device."
+            case .signupRequired: return String(localized: "This sync server needs a sign-up code. Turn sync off, enter the code under Sync Server, then turn sync on again.")
+            case .tooLarge: return String(localized: "Your vault is too large to sync (the limit is about 4 MB). Remove large notes or attachments, then try again.")
+            case .wouldEmpty: return String(localized: "Sync paused: this device would remove most of your synced items. Nothing was sent.")
+            case .rollback: return String(localized: "Rollback detected. The sync server returned an older or mismatched vault.")
+            case .retired: return String(localized: "This vault copy was retired. Rejoin from an active device.")
             }
         }
     }
@@ -101,10 +132,10 @@ final class Sync: ObservableObject {
         case busy, serverUnavailable, changed, uploadFailed
         var errorDescription: String? {
             switch self {
-            case .busy: return "Wait for the current sync to finish, then try again."
-            case .serverUnavailable: return "The sync server is needed to retire the old vault copy. Try again when it is available."
-            case .changed: return "The vault changed during rotation. Try again."
-            case .uploadFailed: return "The new vault could not be saved to the sync server. Your old vault is still active."
+            case .busy: return String(localized: "Wait for the current sync to finish, then try again.")
+            case .serverUnavailable: return String(localized: "The sync server is needed to retire the old vault copy. Try again when it is available.")
+            case .changed: return String(localized: "The vault changed during rotation. Try again.")
+            case .uploadFailed: return String(localized: "The new vault could not be saved to the sync server. Your old vault is still active.")
             }
         }
     }
@@ -188,7 +219,7 @@ final class Sync: ObservableObject {
     /// device has written since our read, then atomically switch the local Keychain vault pair.
     func rotate(master: String) async throws -> RotationResult {
         guard !busy else { throw RotationError.busy }
-        try store.verifyMaster(master)
+        try await store.verifyMasterAsync(master)
         guard let oldKey = store.syncKey else { throw VaultError.noVault }
         let oldID = Self.vaultID(oldKey), oldToken = Self.token(oldKey)
         let hadSynced = UserDefaults.standard.integer(forKey: Self.versionKey) > 0
@@ -238,6 +269,8 @@ final class Sync: ObservableObject {
             let portable = try JSONEncoder.vault.encode(RecoveryEnvelope(envelope))
             let result = try await put(id: newID, token: newToken, version: 0, payload: sealed, envelope: portable)
             guard result.newVersion == 1 else { throw RotationError.uploadFailed }
+            do { try await Self.copyFiles(store: store, from: oldExists ? (oldID, oldToken) : nil, to: (newID, newToken)) }
+            catch { try? await Self.retire(id: newID, token: newToken, version: 1); throw RotationError.uploadFailed }
         }
 
         guard store.state == .unlocked, let stillKey = store.syncKey,
@@ -272,8 +305,9 @@ final class Sync: ObservableObject {
             throw error
         }
         UserDefaults.standard.set(shouldUpload ? 1 : 0, forKey: Self.versionKey)
+        if shouldUpload { markFilesUploaded() }
         version = shouldUpload ? 1 : 0
-        status = enabled && shouldUpload ? "Up to date" : "Off"
+        status = enabled && shouldUpload ? String(localized: "Up to date") : String(localized: "Off")
         state = enabled && shouldUpload ? .synced : .off
         if enabled && shouldUpload { lastSynced = Date() }
         return RotationResult(recoveryCode: code)
@@ -346,9 +380,9 @@ final class Sync: ObservableObject {
 
     func syncNow() async {
         guard enabled, !busy, let k = store.syncKey else { return }
-        guard Self.configured else { status = "No sync server set in this build"; state = .offline; return }
+        guard Self.configured else { status = String(localized: "No sync server set in this build"); state = .offline; return }
         busy = true; defer { busy = false }
-        status = "Fetching the sealed copy"
+        status = String(localized: "Fetching the sealed copy")
         if state != .synced { state = .syncing }
         let id = Self.vaultID(k), tok = Self.token(k)
         do {
@@ -370,6 +404,8 @@ final class Sync: ObservableObject {
                 version = 0
             }
             store.touchDevice(Self.thisDevice)
+            // Files added here go up first, so the vault never refers to a chunk the server lacks.
+            try await uploadPendingFiles(id: id, token: tok)
             // Push the merged result, but only when it differs from what the server holds.
             var pushed = false
             for _ in 0..<3 {
@@ -377,7 +413,7 @@ final class Sync: ObservableObject {
                 // Guard: never upload a copy that has lost most of what the server holds
                 // (an empty or damaged local vault must not wipe the other devices).
                 if remoteCount >= 10, store.payload.items.count * 2 < remoteCount { throw SyncError.wouldEmpty }
-                status = "Sealing and uploading"
+                status = String(localized: "Sealing and uploading")
                 var outgoing = store.payload
                 outgoing.syncRevision = version + 1
                 let sealed = try VaultCrypto.sealPayload(outgoing, key: k)
@@ -400,35 +436,54 @@ final class Sync: ObservableObject {
             }
             guard pushed else { throw URLError(.cannotParseResponse) }
             UserDefaults.standard.set(version, forKey: Self.versionKey)
+            markFilesUploaded()
+            await reconcileFiles(id: id, token: tok)
             Diag.log.notice("sync ok id=\(String(id.prefix(6)), privacy: .public) version=\(self.version, privacy: .public) remoteItems=\(remoteCount, privacy: .public) items=\(self.store.payload.items.count, privacy: .public)")
             lastSynced = Date()
-            status = "Up to date"
+            status = String(localized: "Up to date")
             state = .synced
         } catch let e where { Diag.log.error("sync failed id=\(String(id.prefix(6)), privacy: .public) error=\(String(describing: e), privacy: .public)"); return false }() {
         } catch SyncError.rollback {
-            status = "Rollback detected"
+            status = String(localized: "Rollback detected")
             state = .offline
         } catch SyncError.wouldEmpty {
-            status = "Sync paused: would remove most items"
+            status = String(localized: "Sync paused: would remove most items")
+            state = .offline
+        } catch FileSyncError.full {
+            status = String(localized: "Sync paused: no room left for files")
             state = .offline
         } catch SyncError.tooLarge {
-            status = "Vault too large to sync"
+            status = String(localized: "Vault too large to sync")
             state = .offline
         } catch SyncError.retired {
-            status = "Old vault retired, rejoin from an active device"
+            status = String(localized: "Old vault retired, rejoin from an active device")
             state = .offline
         } catch RotationError.changed {
-            status = "Vault changed, retrying"
+            status = String(localized: "Vault changed, retrying")
             state = .syncing
         } catch {
-            status = "Offline, will retry"
+            status = String(localized: "Offline, will retry")
             state = .offline
         }
     }
 
-    /// Joins with the saved recovery code, then creates a new local master-password wrap.
-    static func join(code: String, recoveryCode: String, master: String, store: VaultStore, useBiometrics: Bool,
-                     step: (String) -> Void = { _ in }) async throws {
+    /// What a recovery-code join found on the server, shown to the person before anything is saved.
+    /// With only the paper code there is no trusted record of the newest version, so a server could
+    /// hand over an older copy. The date and device come from inside the sealed copy (the server
+    /// cannot change them), so an old copy shows an old date, and the person decides.
+    struct JoinPreview {
+        let id: String
+        let key: SymmetricKey
+        let version: Int
+        let sealed: Data
+        let payload: VaultPayload
+        var itemCount: Int { payload.items.filter { $0.trashed == nil }.count }
+        var lastChange: Date? { payload.lastChange?.at }
+        var lastDevice: String? { payload.lastChange?.device }
+    }
+
+    /// Step 1 of a recovery-code join: find and open the vault, save nothing.
+    static func prepareJoin(code: String, recoveryCode: String, step: (String) -> Void = { _ in }) async throws -> JoinPreview {
         let id = code.lowercased().filter { $0.isHexDigit }
         guard id.count == 32 else { throw JoinError.badCode }
         step("Finding your vault")
@@ -440,20 +495,37 @@ final class Sync: ObservableObject {
               let envData = Data(base64Encoded: envB64) else { throw JoinError.notFound }
         let recovery = try JSONDecoder.vault.decode(RecoveryEnvelope.self, from: envData)
         step("Opening it with your recovery code")
-        let k = try Lockout.guarded { try VaultCrypto.unwrap(recovery, recoveryCode: recoveryCode) }
+        let k = try await Task.detached(priority: .userInitiated) {
+            try Lockout.guarded { try VaultCrypto.unwrap(recovery, recoveryCode: recoveryCode) }
+        }.value
         guard vaultID(k) == id else { throw JoinError.badCode }
         step("Downloading the sealed vault")
         guard let remote = try await getRemote(id: id, token: token(k)) else { throw JoinError.notFound }
+        let payload = try checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
+        return JoinPreview(id: id, key: k, version: remote.version, sealed: remote.payload, payload: payload)
+    }
+
+    /// Step 2, after the person confirmed the preview: wrap the key with this device's new master
+    /// password and save exactly the copy they saw.
+    static func finishJoin(_ p: JoinPreview, recoveryCode: String, master: String, store: VaultStore, useBiometrics: Bool,
+                           step: (String) -> Void = { _ in }) async throws {
         step("Stretching your new master password")
+        let k = p.key
         let env = try await Task.detached(priority: .userInitiated) {
             try VaultCrypto.makeEnvelope(vaultKey: k, master: master, recoveryCode: recoveryCode)
         }.value
         step("Merging and saving")
-        let payload = try checkedRemote(version: remote.version, sealed: remote.payload, id: id, key: k)
-        try store.adopt(envelope: env, key: k, payload: payload, useBiometrics: useBiometrics,
-                        checkpoint: checkpointData(id: id, version: remote.version, sealed: remote.payload))
+        try store.adopt(envelope: env, key: k, payload: p.payload, useBiometrics: useBiometrics,
+                        checkpoint: checkpointData(id: p.id, version: p.version, sealed: p.sealed))
         UserDefaults.standard.set(true, forKey: enabledKey)
-        UserDefaults.standard.set(remote.version, forKey: versionKey)
+        UserDefaults.standard.set(p.version, forKey: versionKey)
+    }
+
+    /// Both steps without a pause (test hooks only; the apps show the preview in between).
+    static func join(code: String, recoveryCode: String, master: String, store: VaultStore, useBiometrics: Bool,
+                     step: (String) -> Void = { _ in }) async throws {
+        let p = try await prepareJoin(code: code, recoveryCode: recoveryCode, step: step)
+        try await finishJoin(p, recoveryCode: recoveryCode, master: master, store: store, useBiometrics: useBiometrics, step: step)
     }
 
     /// Finishes a QR link (DeviceLink): downloads the synced vault with the received key, wraps the key
@@ -485,8 +557,8 @@ final class Sync: ObservableObject {
         case badCode, notFound
         var errorDescription: String? {
             switch self {
-            case .badCode: return "That sync code does not match. Check it on your other device."
-            case .notFound: return "No synced vault found for that code."
+            case .badCode: return String(localized: "That sync code does not match. Check it on your other device.")
+            case .notFound: return String(localized: "No synced vault found for that code.")
             }
         }
     }
@@ -510,6 +582,9 @@ final class Sync: ObservableObject {
         var req = URLRequest(url: Self.base.appendingPathComponent(id))
         req.httpMethod = "PUT"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        if let code = UserDefaults.standard.string(forKey: Self.signupCodeKey), !code.isEmpty {
+            req.setValue(code, forHTTPHeaderField: "x-vault-signup")
+        }
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["version": version, "payload": payload.base64EncodedString(),
                                                                   "envelope": envelope.base64EncodedString()])
@@ -518,6 +593,7 @@ final class Sync: ObservableObject {
         let o = (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
         if code == 200, let v = o["version"] as? Int { return (v, nil) }
         if code == 413 { throw SyncError.tooLarge }
+        if code == 403 { throw SyncError.signupRequired }
         if code == 409, let v = o["version"] as? Int, let p = (o["payload"] as? String).flatMap({ Data(base64Encoded: $0) }) { return (nil, (v, p)) }
         throw URLError(.badServerResponse)
     }
@@ -533,12 +609,18 @@ final class Sync: ObservableObject {
     /// True when some item has been in the Trash longer than `VaultItem.trashDays`.
     nonisolated static func expiringTrash(in p: VaultPayload, now: Date) -> Bool {
         let limit = now.addingTimeInterval(-VaultItem.trashDays * 86_400)
-        return p.items.contains { ($0.trashed ?? .distantFuture) < limit }
+        return p.items.contains { ($0.trashed ?? .distantFuture) < limit || ($0.attachments ?? []).contains { ($0.removed ?? .distantFuture) < limit } }
     }
 
     /// Items in the Trash for more than 30 days become deletion markers, which sync like any delete.
     nonisolated static func expireTrash(_ p: inout VaultPayload, now: Date) {
         let limit = now.addingTimeInterval(-VaultItem.trashDays * 86_400)
+        // Files removed from an item more than 30 days ago are dropped too; their sealed chunks are then
+        // deleted from this device and the server (Sync.reconcileFiles).
+        for i in p.items.indices where (p.items[i].attachments ?? []).contains(where: { ($0.removed ?? .distantFuture) < limit }) {
+            p.items[i].attachments = p.items[i].attachments?.filter { ($0.removed ?? .distantFuture) >= limit }
+            if p.items[i].attachments?.isEmpty == true { p.items[i].attachments = nil }
+        }
         let gone = p.items.filter { ($0.trashed ?? .distantFuture) < limit }
         guard !gone.isEmpty else { return }
         p.items.removeAll { ($0.trashed ?? .distantFuture) < limit }
@@ -598,6 +680,9 @@ final class Sync: ObservableObject {
             out.quickUsernames = b.quickUsernames; out.quickUsernamesChanged = b.quickUsernamesChanged
         }
         if (b.masterChanged ?? .distantPast) > (a.masterChanged ?? .distantPast) { out.masterChanged = b.masterChanged }
+        if (b.autoLockChanged ?? .distantPast) > (a.autoLockChanged ?? .distantPast) {
+            out.autoLockSeconds = b.autoLockSeconds; out.autoLockChanged = b.autoLockChanged
+        }
         if (b.aiEnabledChanged ?? .distantPast) > (a.aiEnabledChanged ?? .distantPast) {
             out.aiEnabled = b.aiEnabled; out.aiEnabledChanged = b.aiEnabledChanged
         }

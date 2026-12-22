@@ -17,14 +17,17 @@ struct VaultBackup: Codable {
     var itemCount: Int
     var envelope: Envelope
     var sealed: Data
+    /// Sealed file chunks by id, each sealed with its own key from inside `sealed`. Optional: backups
+    /// made before files existed have none, and older versions of Vault ignore it.
+    var files: [String: Data]? = nil
 
     enum BackupError: LocalizedError {
         case notABackup, newerVersion, wrongSecret
         var errorDescription: String? {
             switch self {
-            case .notABackup: return "That file is not a Vault backup."
-            case .newerVersion: return "That backup was made by a newer version of Vault. Update Vault, then try again."
-            case .wrongSecret: return "That master password or recovery code does not open this backup."
+            case .notABackup: return String(localized: "That file is not a Vault backup.")
+            case .newerVersion: return String(localized: "That backup was made by a newer version of Vault. Update Vault, then try again.")
+            case .wrongSecret: return String(localized: "That master password or recovery code does not open this backup.")
             }
         }
     }
@@ -78,8 +81,9 @@ extension VaultStore {
     /// An encrypted backup of the vault as it is now.
     func makeBackup() throws -> Data {
         guard state == .unlocked, let k = syncKey else { throw VaultError.noVault }
+        let files = try sealedFilesForBackup()
         return try VaultBackup(created: Date(), itemCount: payload.items.count, envelope: portableEnvelope(),
-                               sealed: VaultCrypto.sealPayload(payload, key: k)).encoded()
+                               sealed: VaultCrypto.sealPayload(payload, key: k), files: files.isEmpty ? nil : files).encoded()
     }
 
     /// Restores a backup. With no vault on this device the backup becomes the vault (opened with the
@@ -94,8 +98,10 @@ extension VaultStore {
             guard VaultKeychain.vaultPresence() == .missing else { reloadState(); throw VaultError.vaultExists }
             try adopt(envelope: opened.envelope, key: opened.key, payload: opened.payload, useBiometrics: useBiometrics)
             if opened.usedRecoveryCode { requireNewMaster() }
+            adoptBackupFiles(backup.files)
         case .unlocked:
             mergeIn(opened.payload)
+            adoptBackupFiles(backup.files)
         case .locked:
             throw VaultError.noVault
         }

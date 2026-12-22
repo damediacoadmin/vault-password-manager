@@ -178,17 +178,17 @@ enum DeviceLink {
         case network(String)
         var errorDescription: String? {
             switch self {
-            case .syncOff: return "Turn on Sync first, so the Mac can download your vault. (L1)"
-            case .locked: return "Unlock Vault first. (L1)"
-            case .noAnswer: return "Your Mac or Chrome did not answer. Keep its link window open, start again there, and scan the new code. (L2)"
-            case .notSynced(let s): return "Your iPhone could not put your vault on the sync server, so the other device would get nothing. Sync says: \(s). Nothing was sent. (L3)"
-            case .server: return "Could not reach the sync server. Check your connection and try again. (L4)"
-            case .http(let c): return "The sync server refused the link (status \(c)). Nothing was sent. On your Mac, click Start Again and scan the new code. (L4-\(c))"
-            case .network(let m): return "No connection to the sync server: \(m) (L4)"
-            case .used: return "This QR code was already used. Start again on your Mac or in Chrome and scan the new code. (L5)"
-            case .expired: return "The link expired. Start again for a new code. (L6)"
-            case .mismatch: return "The numbers did not match, so nothing was linked. Start again on the Mac. (L7)"
-            case .bad: return "That link did not check out. Start again for a new QR code. (L8)"
+            case .syncOff: return String(localized: "Turn on Sync first, so the Mac can download your vault. (L1)")
+            case .locked: return String(localized: "Unlock Vault first. (L1)")
+            case .noAnswer: return String(localized: "Your Mac or Chrome did not answer. Keep its link window open, start again there, and scan the new code. (L2)")
+            case .notSynced(let s): return String(localized: "Your iPhone could not put your vault on the sync server, so the other device would get nothing. Sync says: \(s). Nothing was sent. (L3)")
+            case .server: return String(localized: "Could not reach the sync server. Check your connection and try again. (L4)")
+            case .http(let c): return String(localized: "The sync server refused the link (status \(c)). Nothing was sent. On your Mac, click Start Again and scan the new code. (L4-\(c))")
+            case .network(let m): return String(localized: "No connection to the sync server: \(m) (L4)")
+            case .used: return String(localized: "This QR code was already used. Start again on your Mac or in Chrome and scan the new code. (L5)")
+            case .expired: return String(localized: "The link expired. Start again for a new code. (L6)")
+            case .mismatch: return String(localized: "The numbers did not match, so nothing was linked. Start again on the Mac. (L7)")
+            case .bad: return String(localized: "That link did not check out. Start again for a new QR code. (L8)")
             }
         }
     }

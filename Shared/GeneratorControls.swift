@@ -8,7 +8,7 @@ struct GeneratorControls: View {
         #if os(iOS)
         VStack(spacing: 4) {
             Picker("Style", selection: $options.style) {
-                ForEach(PasswordGenerator.Options.Style.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(PasswordGenerator.Options.Style.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
             }
             .pickerStyle(.segmented)
             .padding(.vertical, 4)
@@ -29,7 +29,7 @@ struct GeneratorControls: View {
             HStack(spacing: 0) {
                 ForEach(PasswordGenerator.Options.Style.allCases, id: \.self) { s in
                     Button { options.style = s } label: {
-                        Text(s.rawValue).font(.plex(14, .medium)).foregroundStyle(options.style == s ? Ink.text : Ink.mid)
+                        Text(LocalizedStringKey(s.rawValue)).font(.plex(14, .medium)).foregroundStyle(options.style == s ? Ink.text : Ink.mid)
                             .frame(maxWidth: .infinity).frame(height: 40).background(options.style == s ? Ink.panelHi : .clear)
                     }
                     .buttonStyle(.plain)
@@ -54,12 +54,12 @@ struct GeneratorControls: View {
     }
 
     private func label(_ title: String, _ n: Int) -> some View {
-        HStack { Text(title).foregroundStyle(Ink.text); Spacer(); Text("\(n)").monospacedDigit().foregroundStyle(Ink.mid) }
+        HStack { Text(LocalizedStringKey(title)).foregroundStyle(Ink.text); Spacer(); Text("\(n)").monospacedDigit().foregroundStyle(Ink.mid) }
     }
 
     private func stepper(_ label: String, _ v: Binding<Int>, _ r: ClosedRange<Int>) -> some View {
         HStack(spacing: 0) {
-            Text(label).font(.plex(15)).foregroundStyle(Ink.text)
+            Text(LocalizedStringKey(label)).font(.plex(15)).foregroundStyle(Ink.text)
             Spacer()
             Button { if v.wrappedValue > r.lowerBound { v.wrappedValue -= 1 } } label: { Text("−").font(.mono(20)).frame(width: 44, height: 44) }
                 .accessibilityLabel("Less")

@@ -258,8 +258,8 @@ enum OTPMigration {
         case notMigrationLink, badData
         var errorDescription: String? {
             switch self {
-            case .notMigrationLink: return "This is not a Google Authenticator export."
-            case .badData: return "This Google Authenticator export could not be read."
+            case .notMigrationLink: return String(localized: "This is not a Google Authenticator export.")
+            case .badData: return String(localized: "This Google Authenticator export could not be read.")
             }
         }
     }

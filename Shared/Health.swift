@@ -20,10 +20,10 @@ struct HealthReport {
 
     var label: String {
         switch score {
-        case 90...: return "Excellent"
-        case 75..<90: return "Good"
-        case 50..<75: return "Needs work"
-        default: return "At risk"
+        case 90...: return String(localized: "Excellent")
+        case 75..<90: return String(localized: "Good")
+        case 50..<75: return String(localized: "Needs work")
+        default: return String(localized: "At risk")
         }
     }
 

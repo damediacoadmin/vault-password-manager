@@ -39,6 +39,7 @@ final class BrowserBroker: ObservableObject {
 
     let store: VaultStore
     private var server: SocketServer?
+    private var safariServer: SocketServer?
     private var panel: NSPanel?
     private var decide: ((Bool) -> Void)?
 
@@ -65,10 +66,30 @@ final class BrowserBroker: ObservableObject {
             return await self.handle(req)
         }
         server?.start()
+        // Safari: Vault's own Safari extension (inside this app) relays over a socket in the app
+        // group folder, the only place its sandbox can reach. Safari delivers messages to it only
+        // from Vault's extension, so it counts as a browser helper once its signature checks out.
+        if let path = Self.safariSocketPath {
+            safariServer = SocketServer(path: path, helper: (Bundle.main.bundleIdentifier ?? "com.damediaco.vault.mac") + ".safari") { [weak self] req in
+                guard let self else { return ["ok": false, "error": "Vault is not running."] }
+                var r = req; r["chrome"] = "1"
+                return await self.handle(r)
+            }
+            safariServer?.start()
+        }
         NativeHost.install()
     }
 
-    func stop() { server?.stop() }
+    /// The Safari extension's socket, in Vault's app group folder (Test subfolder in test mode).
+    nonisolated static var safariSocketPath: String? {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "VaultAppGroup") as? String, !group.hasPrefix("$"),
+              var dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
+        if TestMode.isOn { dir = dir.appendingPathComponent(TestMode.slot.isEmpty ? "Test" : "Test-" + TestMode.slot, isDirectory: true) }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir.appendingPathComponent("safari.sock").path
+    }
+
+    func stop() { server?.stop(); safariServer?.stop() }
 
     func setEnabled(_ on: Bool) { enabled = on; UserDefaults.standard.set(on, forKey: "browserEnabled") }
 
@@ -348,7 +369,7 @@ final class BrowserBroker: ObservableObject {
             self.panel = np
             return np
         }()
-        panel.contentView = NSHostingView(rootView: PairCard(broker: self).preferredColorScheme(.dark))
+        panel.contentView = NSHostingView(rootView: PairCard(broker: self).vaultAppearance())
         if let screen = NSScreen.main?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: screen.maxX - 360, y: screen.maxY - 320))
         }
@@ -408,12 +429,25 @@ enum NativeHost {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let folders = TestMode.isOn ? ["Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts"]
                                     : ["Library/Application Support/Google/Chrome/NativeMessagingHosts"]
-        for f in folders {
-            let dir = home.appendingPathComponent(f, isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let file = dir.appendingPathComponent("\(BrowserBroker.hostName).json")
-            if (try? Data(contentsOf: file)) != data { try? data.write(to: file, options: .atomic) }
+        for f in folders { write(data, to: home.appendingPathComponent(f, isDirectory: true)) }
+        // Firefox reads its own folder, and names the extension by its add-on ID instead of an origin.
+        // Only when Firefox is installed, so nothing is left behind on Macs without it.
+        var fx = manifest
+        fx.removeValue(forKey: "allowed_origins")
+        fx["allowed_extensions"] = [firefoxID]
+        let mozilla = home.appendingPathComponent("Library/Application Support/Mozilla", isDirectory: true)
+        if !TestMode.isOn, FileManager.default.fileExists(atPath: mozilla.path),
+           let d = try? JSONSerialization.data(withJSONObject: fx, options: [.prettyPrinted, .sortedKeys]) {
+            write(d, to: mozilla.appendingPathComponent("NativeMessagingHosts", isDirectory: true))
         }
+    }
+
+    static let firefoxID = "vault@damediaco.com"
+
+    private static func write(_ data: Data, to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("\(BrowserBroker.hostName).json")
+        if (try? Data(contentsOf: file)) != data { try? data.write(to: file, options: .atomic) }
     }
 }
 
@@ -454,13 +488,13 @@ struct MacChromeAccess: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Chrome").font(.plex(24, .semibold)).foregroundStyle(Ink.text)
-                Text("The Vault extension fills, saves and generates passwords in Google Chrome. Your logins stay in this app. Chrome only gets the one login you pick, and only while Vault is unlocked.")
+                Text("Browsers").font(.plex(24, .semibold)).foregroundStyle(Ink.text)
+                Text("The Vault extension fills, saves and generates passwords in Google Chrome and Firefox. Your logins stay in this app. The browser only gets the one login you pick, and only while Vault is unlocked.")
                     .font(.plex(13)).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
-                Panel { InkToggle(isOn: Binding(get: { browser.enabled }, set: { browser.setEnabled($0) }), label: "Allow the Chrome extension").padding(.horizontal, 16).padding(.vertical, 10) }
+                Panel { InkToggle(isOn: Binding(get: { browser.enabled }, set: { browser.setEnabled($0) }), label: "Allow the browser extension").padding(.horizontal, 16).padding(.vertical, 10) }
                 Eyebrow("Connected browsers").padding(.top, 8)
                 if browser.pairings.isEmpty {
-                    Text("None yet. Click the Vault button in Chrome's toolbar to connect.").font(.plex(13)).foregroundStyle(Ink.muted)
+                    Text("None yet. Click the Vault button in your browser's toolbar to connect.").font(.plex(13)).foregroundStyle(Ink.muted)
                 }
                 ForEach(browser.pairings) { p in
                     Panel {

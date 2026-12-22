@@ -7,6 +7,10 @@
 // - chrome.storage.session (memory only, gone when Chrome quits): the vault key while unlocked.
 // The key arrives sealed from your iPhone (scan + Face ID) or is unwrapped from your master
 // password. It is never written to disk and is dropped after 30 idle minutes or when the Mac locks.
+// The browser this copy runs in, for messages and the synced device list.
+// globalThis, not self: the tests load this file in Node, which has no page location.
+const PROTO = globalThis.location?.protocol;
+export const BROWSER = PROTO === "moz-extension:" ? "Firefox" : PROTO === "safari-web-extension:" ? "Safari" : "Chrome";
 
 const SYNC = "https://YOUR-SYNC-HOST/vault-sync/";
 const IDLE_MS = 30 * 60 * 1000;
@@ -48,7 +52,7 @@ export async function browserCheckCode(channel, browserPub) {
 
 async function unwrapWithMaster(envelopeB64, master) {
   const env = JSON.parse(dec.decode(unb64(envelopeB64)));
-  if (!env.passwordWrap || !env.salt || !env.iterations) throw new Error("Link Chrome again to restore master-password unlock.");
+  if (!env.passwordWrap || !env.salt || !env.iterations) throw new Error(`Link ${BROWSER} again to restore master-password unlock.`);
   const pw = await crypto.subtle.importKey("raw", enc.encode(master.normalize("NFC")), "PBKDF2", false, ["deriveBits"]);
   const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: unb64(env.salt), iterations: env.iterations }, pw, 256));
   try { return await open(unb64(env.passwordWrap), await aesKey(bits), "pw"); } finally { bits.fill(0); }
@@ -86,15 +90,15 @@ function tryMaster(master) {
     let raw;
     try { raw = await unwrapWithMaster(ph.envelope, master); }
     catch (e) {
-      if (/Link Chrome again/.test(e.message)) {
+      if (/Link (Chrome|Firefox|Safari) again/.test(e.message)) {
         await chrome.storage.local.set({ pwFails: f });   // not a guess: there was nothing to check
         throw failure("relink", ph.passwordOff === "changed"
-          ? "Your master password was changed. Scan the QR code with your iPhone to unlock Chrome."
-          : ph.passwordOff === "tries" ? "Too many wrong tries. Scan the QR code with your iPhone to unlock Chrome." : e.message);
+          ? `Your master password was changed. Scan the QR code with your iPhone to unlock ${BROWSER}.`
+          : ph.passwordOff === "tries" ? `Too many wrong tries. Scan the QR code with your iPhone to unlock ${BROWSER}.` : e.message);
       }
       if (f.n + 1 >= DROP_AFTER) {
         await dropPasswordUnlock("tries");
-        throw failure("relink", "Too many wrong tries. Master-password unlock is off in Chrome until you scan the QR code with your iPhone.");
+        throw failure("relink", `Too many wrong tries. Master-password unlock is off in ${BROWSER} until you scan the QR code with your iPhone.`);
       }
       throw failure("wrong", "Wrong master password.");
     }
@@ -163,7 +167,7 @@ async function pull(force) {
     const ph = await linked();
     const r = await fetch(`${SYNC}v/${ph.id}`, { headers: { authorization: `Bearer ${await authToken(keyRaw)}` }, cache: "no-store" });
     if (r.status === 404) throw new Error("Your iPhone has not synced this vault yet. Turn on Sync in Vault on your iPhone.");
-    if (r.status === 410) { await lock(); throw new Error("Link Chrome again. This vault key was rotated."); }
+    if (r.status === 410) { await lock(); throw new Error(`Link ${BROWSER} again. This vault key was rotated.`); }
     if (!r.ok) throw new Error("Could not reach the sync server.");
     const { version, payload: sealedB64 } = await r.json();
     const remote = await checkedRemote(ph, version, sealedB64);
@@ -263,7 +267,7 @@ export function merge(a, b) {
 
 async function touchDevice() {
   const ph = await linked();
-  const me = { id: ph.deviceId, name: "Chrome", platform: "Chrome", lastSeen: Date.now() / 1000 };
+  const me = { id: ph.deviceId, name: BROWSER, platform: BROWSER, lastSeen: Date.now() / 1000 };
   payload.devices = [...(payload.devices || []).filter((d) => d.id !== me.id), me];
   await push();
   await setLinked({ ...(await linked()), seenAt: Date.now() });
@@ -342,8 +346,8 @@ const getBox = async (channel) => {
 };
 const json = (u8) => JSON.parse(dec.decode(u8));
 
-export async function link2Start(name = "Chrome") {
-  name = String(name).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "").trim().slice(0, 40).trim() || "Chrome";
+export async function link2Start(name = BROWSER) {
+  name = String(name).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "").trim().slice(0, 40).trim() || BROWSER;
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
   const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
   link2 = { channel: hex(rand(16)), priv: pair.privateKey, pub, nonce: rand(32), at: Date.now(), name };
@@ -497,12 +501,12 @@ function usernameSuggestions(limit = 8) {
 
 export async function command(cmd, req) {
   const ph = await linked();
-  if (!ph) return { ok: false, code: "unpaired", error: "Link Chrome to your vault first." };
+  if (!ph) return { ok: false, code: "unpaired", error: `Link ${BROWSER} to your vault first.` };
   if (cmd === "lock") { await lock(); return { ok: true, state: "locked" }; }
   if (cmd === "generate") return { ok: true, password: await generate(req) };
   if (cmd === "unlock") {
     if (!req.master) return { ok: false, code: "locked" };
-    if (!ph.envelope) return { ok: false, code: "relink", error: "Link Chrome again to enable master-password unlock." };
+    if (!ph.envelope) return { ok: false, code: "relink", error: `Link ${BROWSER} again to enable master-password unlock.` };
     let raw;
     try { raw = await tryMaster(req.master); }
     catch (e) { return { ok: false, code: e.code || "wrong", error: e.message }; }
@@ -511,11 +515,11 @@ export async function command(cmd, req) {
       // The first sync after unlocking may show the master password was changed elsewhere.
       if ((await linked()).passwordOff === "changed") {
         await lock();
-        return { ok: false, code: "relink", error: "Your master password was changed. Scan the QR code with your iPhone to unlock Chrome." };
+        return { ok: false, code: "relink", error: `Your master password was changed. Scan the QR code with your iPhone to unlock ${BROWSER}.` };
       }
       return { ok: true, state: "unlocked" };
     } catch (e) {
-      if (/Link Chrome again/.test(e.message)) return { ok: false, code: "relink", error: e.message };
+      if (/Link (Chrome|Firefox|Safari) again/.test(e.message)) return { ok: false, code: "relink", error: e.message };
       return { ok: false, code: "error", error: e.message };
     }
   }
@@ -525,7 +529,7 @@ export async function command(cmd, req) {
   const refresh = ["fill", "save", "search"].includes(cmd) || (cmd === "code" && req.active === true);
   try { p = await ready(refresh); } catch (e) { return { ok: false, code: "error", error: e.message }; }
   if (cmd === "status") return { ok: true, state: p ? "unlocked" : "locked", mode: "phone", from: ph.from || "iPhone", syncedAt: ph.syncedAt || 0 };
-  if (!p) return { ok: false, code: "locked", error: "Vault is locked in Chrome." };
+  if (!p) return { ok: false, code: "locked", error: `Vault is locked in ${BROWSER}.` };
   const url = req.url || "";
 
   switch (cmd) {

@@ -30,10 +30,10 @@ enum ChromeLink {
         case syncOff, locked, server, browserCode
         var errorDescription: String? {
             switch self {
-            case .syncOff: return "Turn on Sync first, so Chrome can download your vault."
-            case .locked: return "Unlock Vault first."
-            case .server: return "Could not reach the sync server. Check your connection and try again."
-            case .browserCode: return "That code does not match the Vault Chrome popup. Scan its QR code again."
+            case .syncOff: return String(localized: "Turn on Sync first, so Chrome can download your vault.")
+            case .locked: return String(localized: "Unlock Vault first.")
+            case .server: return String(localized: "Could not reach the sync server. Check your connection and try again.")
+            case .browserCode: return String(localized: "That code does not match the Vault Chrome popup. Scan its QR code again.")
             }
         }
     }

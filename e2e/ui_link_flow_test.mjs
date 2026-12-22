@@ -43,7 +43,9 @@ const faceID = setInterval(() => {
   spawn("xcrun", ["simctl", "spawn", sim, "notifyutil", "-p", "com.apple.BiometricKit_Sim.pearl.match"]).on("error", () => {});
 }, 1500);
 
-const only = (process.env.VAULT_UI_ONLY || "").split(",").filter(Boolean).map((t) => `-only-testing:VaultUITests/LinkFlowUITests/${t}`);
+// Only the link flow tests (the scheme also holds the slower accessibility and speed tests).
+const picked = (process.env.VAULT_UI_ONLY || "").split(",").filter(Boolean).map((t) => `-only-testing:VaultUITests/LinkFlowUITests/${t}`);
+const only = picked.length ? picked : ["-only-testing:VaultUITests/LinkFlowUITests"];
 // Run xcodebuild without blocking, so the Face ID timer above keeps firing.
 const { log, code } = await new Promise((resolve) => {
   const x = spawn("xcodebuild", ["test-without-building", "-project", path.join(root, "Vault.xcodeproj"), "-scheme", "VaultUI",

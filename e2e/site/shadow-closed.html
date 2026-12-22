@@ -1,0 +1,14 @@
+<!doctype html><title>Example sign in (closed web component)</title><body style="font:16px system-ui;padding:40px;background:#fff">
+<h1>Sign in</h1><login-box></login-box>
+<script>
+customElements.define("login-box", class extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({ mode: "closed" });
+    window.__root = root;   // for the test only: pages cannot normally reach a closed root
+    root.innerHTML = `<form action="/welcome.html" method="get">
+      <p><label>Email <input id="u" name="email" type="email"></label></p>
+      <p><label>Password <input id="p" name="password" type="password"></label></p>
+      <p><button type="submit">Log in</button></p></form>`;
+  }
+});
+</script></body>

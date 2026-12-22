@@ -36,25 +36,25 @@ enum VaultError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .keyDerivation(let s): return "Vault could not process the password (error \(s)). Nothing was changed."
-        case .lockoutUnavailable: return "Vault could not check its count of wrong tries, so it will not try a password right now. Try again in a moment."
-        case .changedElsewhere: return "Your vault was changed on this device by another part of Vault. Lock and unlock to continue."
-        case .writeConflict: return "Vault could not save because it kept changing at the same moment. Try again."
-        case .vaultExists: return "A vault is already saved on this device. Unlock it instead of creating a new one."
-        case .wrongPassword: return "That master password is not right."
-        case .wrongRecoveryCode: return "That recovery code is not right."
-        case .noVault: return "No vault on this device yet."
-        case .corrupt: return "The vault could not be read."
-        case .biometryUnavailable: return "Face ID or Touch ID is not set up for Vault."
+        case .keyDerivation(let s): return String(localized: "Vault could not process the password (error \(s)). Nothing was changed.")
+        case .lockoutUnavailable: return String(localized: "Vault could not check its count of wrong tries, so it will not try a password right now. Try again in a moment.")
+        case .changedElsewhere: return String(localized: "Your vault was changed on this device by another part of Vault. Lock and unlock to continue.")
+        case .writeConflict: return String(localized: "Vault could not save because it kept changing at the same moment. Try again.")
+        case .vaultExists: return String(localized: "A vault is already saved on this device. Unlock it instead of creating a new one.")
+        case .wrongPassword: return String(localized: "That master password is not right.")
+        case .wrongRecoveryCode: return String(localized: "That recovery code is not right.")
+        case .noVault: return String(localized: "No vault on this device yet.")
+        case .corrupt: return String(localized: "The vault could not be read.")
+        case .biometryUnavailable: return String(localized: "Face ID or Touch ID is not set up for Vault.")
         case .biometryNotNow:
             #if os(macOS)
             return "Touch ID can't be used right now, for example while the MacBook lid is closed. Unlock with your master password."
             #else
             return "Face ID or Touch ID can't be used right now. Unlock with your master password."
             #endif
-        case .biometryFailed: return "Touch ID or Face ID could not open the vault. This happens after fingerprints or faces change. Unlock with your master password, then turn it off and on again in Settings."
+        case .biometryFailed: return String(localized: "Touch ID or Face ID could not open the vault. This happens after fingerprints or faces change. Unlock with your master password, then turn it off and on again in Settings.")
         case .cancelled: return "Cancelled."
-        case .keychain(let s): return "Keychain error \(s)."
+        case .keychain(let s): return String(localized: "Keychain error \(s).")
         }
     }
 }
@@ -159,9 +159,9 @@ enum VaultCrypto {
         let ctx = LAContext()
         _ = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
         switch ctx.biometryType {
-        case .faceID: return "Face ID"
-        case .touchID: return "Touch ID"
-        case .opticID: return "Optic ID"
+        case .faceID: return String(localized: "Face ID")
+        case .touchID: return String(localized: "Touch ID")
+        case .opticID: return String(localized: "Optic ID")
         default: return "Face ID"
         }
     }

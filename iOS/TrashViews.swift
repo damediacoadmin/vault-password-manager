@@ -75,7 +75,7 @@ struct TrashView: View {
                 ToolbarItem(placement: .primaryAction) { Button("Empty", role: .destructive) { confirmEmpty = true } }
             }
         }
-        .confirmationDialog("Delete \(items.count) item\(items.count == 1 ? "" : "s") for good? This cannot be undone.",
+        .confirmationDialog(String(AttributedString(localized: "Delete ^[\(items.count) item](inflect: true) for good? This cannot be undone.").characters),
                             isPresented: $confirmEmpty, titleVisibility: .visible) {
             Button("Empty Trash", role: .destructive) { store.emptyTrash() }
         }
@@ -88,6 +88,6 @@ struct TrashView: View {
     static func daysLeft(_ it: VaultItem) -> String {
         guard let t = it.trashed else { return "" }
         let left = max(0, Int(ceil((t.addingTimeInterval(VaultItem.trashDays * 86_400).timeIntervalSinceNow) / 86_400)))
-        return left <= 1 ? "Deleted tomorrow" : "Deleted in \(left) days"
+        return left <= 1 ? String(localized: "Deleted tomorrow") : String(localized: "Deleted in \(left) days")
     }
 }

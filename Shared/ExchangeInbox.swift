@@ -31,7 +31,7 @@ final class ExchangeInbox: ObservableObject {
         note("Asking the other app for the items")
         Task {
             do { result = try await CredentialExchange.fetch(token: t); note("Received \(result?.items.count ?? 0) items") }
-            catch { self.error = "The transfer did not finish. Start it again from the other app."; note("Failed: \(error.localizedDescription)") }
+            catch { self.error = String(localized: "The transfer did not finish. Start it again from the other app."); note("Failed: \(error.localizedDescription)") }
         }
     }
 }

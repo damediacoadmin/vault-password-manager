@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array>
 <key>CFBundleDisplayName</key><string>Vault</string>
 <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
 <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
@@ -14,6 +15,7 @@
 <key>VaultSyncURL</key><string>$(VAULT_SYNC_URL)</string>
 <key>VaultPrivacyURL</key><string>$(VAULT_PRIVACY_URL)</string>
 <key>VaultSupportURL</key><string>$(VAULT_SUPPORT_URL)</string>
+<key>VaultAppGroup</key><string>$(TeamIdentifierPrefix)com.damediaco.vault</string>
 <key>AppIdentifierPrefix</key><string>$(AppIdentifierPrefix)</string>
 <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 <key>ITSAppUsesNonExemptEncryption</key><false/>

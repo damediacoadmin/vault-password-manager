@@ -60,13 +60,13 @@ try {
   const names = await menu(page).locator(".row .t").allTextContents();
   check("menu lists only this site's logins", names.length === 2 && !names.includes("Other site"), names.join(", "));
   check("page cannot read inside the menu", await page.evaluate(() => { try { return document.querySelector('iframe[src*="menu.html"]').contentDocument === null; } catch { return true; } }));
-  await row(page, "Example work").click();
+  await sleep(600); await row(page, "Example work").click();
   await page.waitForFunction(() => document.querySelector("#p").value.length > 0, null, { timeout: 3000 }).catch(() => {});
   check("fills username and password", (await page.inputValue("#u")) === "work@example.com" && (await page.inputValue("#p")) === "quartz-Ember-3-saddle-river");
 
   await page.goto(site("signup.html"));
   await page.click("#p1");
-  await row(page, "strong password").click(); await sleep(500);
+  await sleep(600); await row(page, "strong password").click(); await sleep(500);
   const p1 = await page.inputValue("#p1");
   check("generated password fills both boxes", p1.length >= 16 && p1 === (await page.inputValue("#p2")));
   await page.fill("#u", "new@example.com");
@@ -77,11 +77,11 @@ try {
   check("offers to save after sign-up", (await bar.locator("#user").inputValue()) === "new@example.com");
   // Saving while Vault is locked fails: the bar stays with the error, and a retry after unlocking works.
   await pop.click("footer button.caps"); await pop.waitForSelector("text=Unlock with Touch ID");
-  await bar.locator("#save").click(); await sleep(800);
+  await sleep(600); await bar.locator("#save").click(); await sleep(800);
   check("a failed save keeps the bar and says why", (await page.locator('iframe[src*="savebar.html"]').count()) === 1
     && /locked/i.test(await bar.locator("#title").textContent()) && (await bar.locator("#save").textContent()) === "Try again");
   await pop.click("text=Unlock with Touch ID"); await pop.waitForSelector("nav", { timeout: 10000 });
-  await bar.locator("#save").click(); await sleep(800);
+  await sleep(600); await bar.locator("#save").click(); await sleep(800);
   check("retry saves and closes the bar", (await page.locator('iframe[src*="savebar.html"]').count()) === 0);
   await page.goto(site("login.html")); await page.click("#u");
   await row(page, "new@example.com").waitFor({ timeout: 8000 }).then(() => check("new login saved to Vault", true), () => check("new login saved to Vault", false));
@@ -90,20 +90,20 @@ try {
   await page.fill("#u", "work@example.com"); await page.fill("#p", "brand-New-Secret-42");
   await page.click("button:has-text('Log in')"); await page.waitForURL(/welcome/);
   await bar.locator("#title", { hasText: "Update" }).waitFor({ timeout: 8000 }).then(() => check("offers to update a changed password", true), () => check("offers to update a changed password", false));
-  await bar.locator("#save").click(); await sleep(500);
+  await sleep(600); await bar.locator("#save").click(); await sleep(500);
 
   await page.goto(site("step1.html")); await page.click("#u");
-  await row(page, "dave@example.com").click(); await sleep(400);
+  await sleep(600); await row(page, "dave@example.com").click(); await sleep(400);
   check("two-step sign-in: step 1 fills the username", (await page.inputValue("#u")) === "dave@example.com");
   await page.click("text=Next"); await page.waitForURL(/step2/);
   await page.click("#p");
   await menu(page).locator(".tag").waitFor({ timeout: 8000 }).then(() => check("step 2 offers Continue on the same login", true), () => check("step 2 offers Continue on the same login", false));
-  await menu(page).locator(".row").first().click(); await sleep(400);
+  await sleep(600); await menu(page).locator(".row").first().click(); await sleep(400);
   check("step 2 fills the password in one click", (await page.inputValue("#p")) === "harbor-Tangle-7-velvet-Orbit");
   await page.click("text=Next"); await page.waitForURL(/otp/);
   await page.click("#c");
   await menu(page).locator(".code").waitFor({ timeout: 8000 });
-  await menu(page).locator(".row").first().click(); await sleep(400);
+  await sleep(600); await menu(page).locator(".row").first().click(); await sleep(400);
   check("fills the 2FA code", /^\d{6}$/.test(await page.inputValue("#c")));
 
   await page.goto(site("login.html", "other.test")); await page.click("#u");
@@ -113,9 +113,18 @@ try {
   // Login boxes inside an open shadow root (web components). Example work has the password updated above.
   await page.goto(site("shadow.html")); await page.click("#u");
   await row(page, "Example work").waitFor({ timeout: 8000 }).then(() => check("finds login boxes inside a shadow root", true), () => check("finds login boxes inside a shadow root", false));
-  await row(page, "Example work").click().catch(() => {});
+  await sleep(600); await row(page, "Example work").click().catch(() => {});
   await page.waitForFunction(() => document.querySelector("login-box").shadowRoot.querySelector("#p").value.length > 0, null, { timeout: 3000 }).catch(() => {});
   check("fills login boxes inside a shadow root", (await page.inputValue("#u")) === "work@example.com" && (await page.inputValue("#p")) === "brand-New-Secret-42", `${await page.inputValue("#u")} / ${(await page.inputValue("#p")).length}`);
+
+  // The same boxes inside a closed shadow root: the page itself cannot see in, but the extension can.
+  await page.goto(site("shadow-closed.html"));
+  await page.evaluate(() => window.__root.querySelector("#u").focus());
+  await row(page, "Example work").waitFor({ timeout: 8000 }).then(() => check("finds login boxes inside a closed shadow root", true), () => check("finds login boxes inside a closed shadow root", false));
+  await sleep(600); await row(page, "Example work").click().catch(() => {});
+  await page.waitForFunction(() => window.__root.querySelector("#p").value.length > 0, null, { timeout: 3000 }).catch(() => {});
+  const closedVals = await page.evaluate(() => [window.__root.querySelector("#u").value, window.__root.querySelector("#p").value]);
+  check("fills login boxes inside a closed shadow root", closedVals[0] === "work@example.com" && closedVals[1] === "brand-New-Secret-42", `${closedVals[0]} / ${closedVals[1].length}`);
 
   await pop.reload(); await pop.waitForSelector("nav");
   await pop.click("nav >> text=Search"); await pop.fill("main input.field", "example"); await sleep(500);

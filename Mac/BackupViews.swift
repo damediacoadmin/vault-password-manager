@@ -18,8 +18,11 @@ struct MacBackupPanel: View {
                     .font(.plex(13)).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button("Back up vault") {
-                        do { backup = ExportFile(data: try store.makeBackup()); savingBackup = true; message = nil }
-                        catch { message = error.localizedDescription }
+                        Task {
+                            // Files live apart from the vault: fetch any this device has not downloaded yet.
+                            do { try await Sync.downloadAllFiles(store: store); backup = ExportFile(data: try store.makeBackup()); savingBackup = true; message = nil }
+                            catch { message = error.localizedDescription }
+                        }
                     }
                     .buttonStyle(InkButtonStyle(kind: .accentOutline, height: 36)).frame(width: 160)
                     Button("Restore from backup") { choosingRestore = true }
@@ -33,7 +36,7 @@ struct MacBackupPanel: View {
         }
         .fileExporter(isPresented: $savingBackup, document: backup, contentType: VaultBackup.contentType,
                       defaultFilename: VaultBackup.filename("Vault backup", ext: VaultBackup.fileExtension)) { res in
-            if case .failure(let e) = res { message = e.localizedDescription } else { message = "Backup saved." }
+            if case .failure(let e) = res { message = e.localizedDescription } else { message = String(localized: "Backup saved.") }
             backup = nil
         }
         .background(EmptyView().fileImporter(isPresented: $choosingRestore, allowedContentTypes: [VaultBackup.contentType, .json, .data]) { res in
@@ -145,9 +148,9 @@ struct MacPlainExport: View {
         error = nil
         if viaMaster {
             let pw = master; master = ""
-            do { try store.verifyMaster(pw) } catch { self.error = error.localizedDescription; return }
+            do { try await store.verifyMasterAsync(pw) } catch { self.error = error.localizedDescription; return }
         } else {
-            guard await ExportAuth.confirm(reason: "export your vault without encryption") else { error = "Not confirmed. Nothing was exported."; return }
+            guard await ExportAuth.confirm(reason: "export your vault without encryption") else { error = String(localized: "Not confirmed. Nothing was exported."); return }
         }
         do {
             file = ExportFile(data: csv ? PlainExport.csv(store.payload) : try PlainExport.json(store.payload))

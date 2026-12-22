@@ -229,6 +229,40 @@ final class DeviceLinkTests: XCTestCase {
         mac.cancel()
     }
 
+    /// A recovery-code join first shows what it found (count, last change, device) and saves nothing;
+    /// only the confirmed step saves, and exactly that copy.
+    func testRecoveryJoinPreviewsBeforeSaving() async throws {
+        let (phone, recovery) = try await syncedPhone()
+        let id = Sync.vaultID(try XCTUnwrap(phone.syncKey))
+        phone.eraseEverything()
+        let before = Date()
+        let p = try await Sync.prepareJoin(code: id, recoveryCode: recovery)
+        XCTAssertEqual(VaultKeychain.vaultPresence(), .missing, "nothing saved before the person confirms")
+        XCTAssertEqual(p.itemCount, 2)
+        let last = try XCTUnwrap(p.lastChange)
+        XCTAssertLessThan(abs(last.timeIntervalSince(before)), 120, "the newest change is the one just made")
+        let mac = VaultStore()
+        try await Sync.finishJoin(p, recoveryCode: recovery, master: "another-Test-Master-9", store: mac, useBiometrics: false)
+        XCTAssertEqual(mac.state, .unlocked)
+        XCTAssertEqual(mac.items.count, 2)
+    }
+
+    /// The last-change stamp is the newest date anywhere in the sealed copy, and names the device seen last.
+    func testLastChangeIsTheNewestDateInsideTheCopy() {
+        var p = VaultPayload()
+        let old = Date(timeIntervalSince1970: 1_700_000_000)
+        XCTAssertNil(p.lastChange?.at)
+        p.items = [VaultItem(title: "A", modified: old)]
+        p.devices = [SyncedDevice(id: "1", name: "Old iPad", platform: "iPhone", lastSeen: old.addingTimeInterval(-60)),
+                     SyncedDevice(id: "2", name: "Sam's iPhone", platform: "iPhone", lastSeen: old.addingTimeInterval(60))]
+        XCTAssertEqual(p.lastChange?.at, old.addingTimeInterval(60))
+        XCTAssertEqual(p.lastChange?.device, "Sam's iPhone")
+        p.deleted = ["x": old.addingTimeInterval(600)]
+        XCTAssertEqual(p.lastChange?.at, old.addingTimeInterval(600), "a deletion counts as a change")
+        p.masterChanged = old.addingTimeInterval(900)
+        XCTAssertEqual(p.lastChange?.at, old.addingTimeInterval(900))
+    }
+
     /// Chrome's scan-only code goes through the same handshake and says which kind of device it is.
     func testChromeScanCodeParses() throws {
         let key = P256.KeyAgreement.PrivateKey().publicKey

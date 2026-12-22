@@ -79,13 +79,13 @@ struct HealthView: View {
                     }
                     .frame(width: 128, height: 128)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(r.toFix == 0 ? (checkedAt == nil ? "No weak or reused logins" : "All clear")
-                                          : "\(r.toFix) login\(r.toFix == 1 ? "" : "s") to fix")
+                        Text(r.toFix == 0 ? (checkedAt == nil ? String(localized: "No weak or reused logins") : String(localized: "All clear"))
+                                          : String(AttributedString(localized: "^[\(r.toFix) login](inflect: true) to fix").characters))
                             .font(.title2.weight(.semibold)).foregroundStyle(r.toFix == 0 ? Ink.text : Ink.amber)
-                        Text(r.toFix == 0 ? (checkedAt == nil ? "Not checked for breaches yet." : "Every login is strong and unique.")
-                                          : "Each fix raises your score.")
+                        Text(r.toFix == 0 ? (checkedAt == nil ? String(localized: "Not checked for breaches yet.") : String(localized: "Every login is strong and unique."))
+                                          : String(localized: "Each fix raises your score."))
                             .font(.subheadline).foregroundStyle(Ink.mid)
-                        Text("Scored on \(r.total) login\(r.total == 1 ? "" : "s"). Cards and notes aren't scored.").font(.footnote).foregroundStyle(Ink.muted)
+                        Text(String(AttributedString(localized: "Scored on ^[\(r.total) login](inflect: true). Cards and notes aren't scored.").characters)).font(.footnote).foregroundStyle(Ink.muted)
                             .padding(.top, 4)
                     }
                     Spacer(minLength: 0)
@@ -127,9 +127,9 @@ struct HealthView: View {
         return Button { if !items.isEmpty { showing = ListBox(title: title, ids: items.map(\.id)) } } label: {
             HStack(spacing: 12) {
                 Image(systemName: symbol).foregroundStyle(tone).frame(width: 24)
-                Text(title).foregroundStyle(Ink.text)
+                Text(LocalizedStringKey(title)).foregroundStyle(Ink.text)
                 Spacer()
-                Text(unknown && items.isEmpty ? "Not checked" : "\(items.count)").monospacedDigit().foregroundStyle(severe && !items.isEmpty ? Ink.amber : tone)
+                Text(unknown && items.isEmpty ? String(localized: "Not checked") : "\(items.count)").monospacedDigit().foregroundStyle(severe && !items.isEmpty ? Ink.amber : tone)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                     .foregroundStyle(items.isEmpty ? .clear : Ink.muted)
             }
@@ -203,8 +203,8 @@ struct BreachProgress: View {
             DialMark(ticks: 24, progress: total == 0 ? 0 : Double(done) / Double(total), lit: Ink.amber, showsCenter: false)
                 .frame(width: 22, height: 22)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Checking \(passwords) password\(passwords == 1 ? "" : "s") against known breaches")
-                Text(total == 0 ? "Preparing fingerprints" : "\(done) of \(total) lookups done")
+                Text(String(AttributedString(localized: "Checking ^[\(passwords) password](inflect: true) against known breaches").characters))
+                Text(total == 0 ? String(localized: "Preparing fingerprints") : "\(done) of \(total) lookups done")
                     .font(.footnote.monospacedDigit())
             }
         }
@@ -240,6 +240,7 @@ struct ItemListView: View {
 // MARK: - Generator
 
 struct GeneratorView: View {
+    @Environment(\.dynamicTypeSize) private var genTypeSize
     @State private var options = PasswordGenerator.saved
     @State private var value = PasswordGenerator.make(PasswordGenerator.saved)
     @State private var copies = 0
@@ -262,7 +263,7 @@ struct GeneratorView: View {
                         let bits = Int(PasswordGenerator.entropy(value))
                         HStack(spacing: 10) {
                             MiniDial(progress: min(Double(bits) / 80, 1), tone: s == .weak ? Ink.red : Ink.amber, size: 22)
-                            Text("\(s.rawValue.uppercased()) · \(bits) BITS")
+                            Text("\(Bundle.main.localizedString(forKey: s.rawValue, value: s.rawValue, table: nil).uppercased()) · \(bits) BITS")
                                 .font(.mono(12, .medium, relativeTo: .footnote)).tracking(1)
                                 .foregroundStyle(s == .weak ? Ink.red : Ink.mid)
                         }
@@ -272,7 +273,8 @@ struct GeneratorView: View {
                     .listRowBackground(Ink.row)
                 }
                 Section {
-                    HStack(spacing: 10) {
+                    // Side by side normally; stacked at the accessibility text sizes so neither label breaks.
+                    (genTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
                         Button { withAnimation(.snappy) { value = PasswordGenerator.make(options) } } label: {
                             Label("New Password", systemImage: "arrow.clockwise").labelStyle(.titleOnly)
                         }
@@ -299,7 +301,7 @@ struct GeneratorView: View {
                         Toggle("Symbols", isOn: $options.symbols).tint(Ink.amber).listRowBackground(Ink.row)
                     }
                 } footer: {
-                    Text(options.style == .words ? "Easy to type on a TV, and it would take centuries to guess." : "Random characters pack the most strength into the fewest letters.")
+                    Text(options.style == .words ? String(localized: "Easy to type on a TV, and it would take centuries to guess.") : String(localized: "Random characters pack the most strength into the fewest letters."))
                 }
             }
             .inkList()
@@ -347,6 +349,8 @@ struct SettingsView: View {
     @State private var provingErase = false
     @State private var bio = false
     @State private var lockAfter = VaultStore.autoLockSeconds
+    @AppStorage(Appearance.key) private var appearance = Appearance.dark.rawValue
+    @AppStorage(SiteIcons.settingKey) private var siteIcons = false
     @StateObject private var syncScreens = SyncScreens()
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -362,9 +366,9 @@ struct SettingsView: View {
                     rowLayout {
                         DialMark(lit: Ink.amber, weight: 0.045).frame(width: 52, height: 52)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(store.items.count) item\(store.items.count == 1 ? "" : "s"), sealed").font(.headline).foregroundStyle(Ink.text)
+                            Text(String(AttributedString(localized: "^[\(store.items.count) item](inflect: true), sealed").characters)).font(.headline).foregroundStyle(Ink.text)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("ENCRYPTED · " + (lockAfter == 0 ? "LOCKS RIGHT AWAY" : "LOCKS AFTER \(lockShort)")).font(.mono(11, .medium, relativeTo: .footnote)).tracking(1).foregroundStyle(Ink.mid)
+                            Text((String(localized: "Encrypted") + " · " + (lockAfter == 0 ? String(localized: "Locks right away") : String(localized: "Locks after \(lockShort)"))).uppercased()).font(.mono(11, .medium, relativeTo: .footnote)).tracking(1).foregroundStyle(Ink.mid)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
@@ -399,6 +403,19 @@ struct SettingsView: View {
                     Button { store.lock() } label: { Text("Lock Now").fontWeight(.semibold).foregroundStyle(Ink.amber) }
                         .listRowBackground(Ink.row)
                 }
+                Section {
+                    Picker("Appearance", selection: $appearance) {
+                        ForEach(Appearance.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    .tint(Ink.mid)
+                    .listRowBackground(Ink.row)
+                    Toggle("Website Icons", isOn: $siteIcons).tint(Ink.amber).listRowBackground(Ink.row)
+                        .onChange(of: siteIcons) { _, on in if !on { SiteIcons.shared.forgetAll() } }
+                } header: {
+                    Text("Look")
+                } footer: {
+                    Text("Website Icons asks each saved site for its own icon, so those sites can see Vault fetched it. No other service is used, and icons are never saved on this \(Device.word).")
+                }
                 QuickUsernamesSection()
                 SyncSections(sync: sync, screens: syncScreens)
                 BackupSection()
@@ -408,7 +425,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Move to Vault")
                 } footer: {
-                    Text("Choose an export from Dashlane, 1Password, Bitwarden, LastPass, Chrome or Apple Passwords. It is read on this iPhone only. Delete the file afterwards, since it holds your passwords unprotected. To bring codes from Google Authenticator, choose Transfer accounts there and scan its QR code.")
+                    Text("Choose an export from Dashlane, 1Password, Bitwarden, LastPass, Chrome or Apple Passwords. It is read on this \(Device.word) only. Delete the file afterwards, since it holds your passwords unprotected. To bring codes from Google Authenticator, choose Transfer accounts there and scan its QR code.")
                 }
                 Section {
                     AutoFillStep().listRowBackground(Ink.row)
@@ -431,7 +448,7 @@ struct SettingsView: View {
                 Section {
                     Button("Erase Vault from This iPhone", role: .destructive) {
                         // Face ID first, or the master password, so a borrowed unlocked phone cannot erase it.
-                        Task { if await store.confirmOwner(reason: "erase Vault from this iPhone") { confirmErase = true } else { provingErase = true } }
+                        Task { if await store.confirmOwner(reason: "erase Vault from this \(Device.word)") { confirmErase = true } else { provingErase = true } }
                     }
                         .frame(maxWidth: .infinity)
                         .listRowBackground(Ink.row)
@@ -455,7 +472,7 @@ struct SettingsView: View {
             .sheet(isPresented: $provingErase) {
                 NavigationStack { EraseProofView { provingErase = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { confirmErase = true } } }
             }
-            .confirmationDialog("Erase every item from this iPhone? This cannot be undone.", isPresented: $confirmErase, titleVisibility: .visible) {
+            .confirmationDialog("Erase every item from this \(Device.word)? This cannot be undone.", isPresented: $confirmErase, titleVisibility: .visible) {
                 if sync.enabled && Sync.configured {
                     Button("Erase and delete synced copy", role: .destructive) {
                         Task {
@@ -463,7 +480,7 @@ struct SettingsView: View {
                             catch { self.error = "Nothing was erased. " + error.localizedDescription }
                         }
                     }
-                    Button("Erase from this iPhone only", role: .destructive) { store.eraseEverything() }
+                    Button("Erase from this \(Device.word) only", role: .destructive) { store.eraseEverything() }
                 } else {
                     Button("Erase vault", role: .destructive) { store.eraseEverything() }
                 }
@@ -472,17 +489,17 @@ struct SettingsView: View {
     }
 
     private var lockShort: String {
-        lockAfter < 60 ? "\(lockAfter) SEC" : lockAfter % 3600 == 0 ? "\(lockAfter / 3600) HR" : "\(lockAfter / 60) MIN"
+        lockAfter < 60 ? "\(lockAfter) SEC" : lockAfter % 3600 == 0 ? "\(lockAfter / 3600) H" : "\(lockAfter / 60) MIN"
     }
 
     private var lockLabel: String {
-        switch lockAfter { case 0: return "Right away"; case 60: return "1 minute"; case 300: return "5 minutes"; case 900: return "15 minutes"; case 3600: return "1 hour"; default: return "\(lockAfter / 60) minutes" }
+        switch lockAfter { case 0: return String(localized: "Right away"); case 60: return String(localized: "1 minute"); case 300: return String(localized: "5 minutes"); case 900: return String(localized: "15 minutes"); case 3600: return String(localized: "1 hour"); default: return String(localized: "\(lockAfter / 60) minutes") }
     }
 
     private func navRow(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
-                Text(title).foregroundStyle(Ink.text)
+                Text(LocalizedStringKey(title)).foregroundStyle(Ink.text)
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
             }
@@ -495,7 +512,7 @@ struct SettingsView: View {
     private func linkRow(_ title: String, _ url: URL) -> some View {
         Link(destination: url) {
             HStack {
-                Text(title).foregroundStyle(Ink.text)
+                Text(LocalizedStringKey(title)).foregroundStyle(Ink.text)
                 Spacer()
                 Image(systemName: "arrow.up.forward").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
             }
@@ -504,7 +521,7 @@ struct SettingsView: View {
     }
 
     private func info(_ k: String, _ v: String) -> some View {
-        LabeledContent(k) { Text(v).foregroundStyle(Ink.muted) }
+        LabeledContent(LocalizedStringKey(k)) { Text(v).foregroundStyle(Ink.muted) }
             .foregroundStyle(Ink.text)
             .listRowBackground(Ink.row)
     }
@@ -520,6 +537,7 @@ struct DiagnosticsView: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 24)
         }
+        .contentMargins(.bottom, 88, for: .scrollContent)
         .background(Ink.bg.ignoresSafeArea())
         .navigationTitle("Diagnostics")
         .navigationBarTitleDisplayMode(.inline)
@@ -538,8 +556,8 @@ struct ImportReview: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(plan.total == 0 ? "Everything is already in Vault" : "\(plan.total) items ready to move").font(.title2.weight(.semibold)).foregroundStyle(Ink.text)
-                    Text("Read on this iPhone only from \(result.files.joined(separator: ", ")).").font(.subheadline).foregroundStyle(Ink.mid)
+                    Text(plan.total == 0 ? String(localized: "Everything is already in Vault") : "\(plan.total) items ready to move").font(.title2.weight(.semibold)).foregroundStyle(Ink.text)
+                    Text("Read on this \(Device.word) only from \(result.files.joined(separator: ", ")).").font(.subheadline).foregroundStyle(Ink.mid)
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 4))
@@ -583,7 +601,7 @@ struct ImportReview: View {
     }
 
     private func line(_ k: String, _ n: Int) -> some View {
-        LabeledContent(k) { Text("\(n)").monospacedDigit().foregroundStyle(Ink.mid) }
+        LabeledContent(LocalizedStringKey(k)) { Text("\(n)").monospacedDigit().foregroundStyle(Ink.mid) }
             .foregroundStyle(Ink.text)
             .listRowBackground(Ink.row)
     }
@@ -598,7 +616,7 @@ struct ChangeMasterView: View {
     @State private var error: String?
     @State private var working = false
 
-    private var valid: Bool { new.count >= 12 && new == confirm && !current.isEmpty && !working }
+    private var valid: Bool { PasswordGenerator.masterOK(new) && new == confirm && !current.isEmpty && !working }
 
     var body: some View {
         Form {
@@ -611,7 +629,8 @@ struct ChangeMasterView: View {
             } footer: {
                 if let error { Text(error).foregroundStyle(Ink.red) }
                 else if !confirm.isEmpty && new != confirm { Text("The two new passwords don't match yet.") }
-                else { Text("At least 12 characters. Five random words works well. Chrome linked to this vault will then ask you to scan its QR code once instead of taking the old password.") }
+                else if new.count >= 12, let p = PasswordGenerator.masterProblem(new) { Text(p).foregroundStyle(Ink.amber) }
+                else { Text("At least 12 characters. Five random words works well. A browser linked to this vault will then ask you to scan its QR code once instead of taking the old password.") }
             }
         }
         .inkList()
@@ -649,7 +668,7 @@ struct EraseProofView: View {
                     .onSubmit(check)
             } footer: {
                 if let error { Text(error).foregroundStyle(Ink.red) }
-                else { Text("Enter your master password to erase Vault from this iPhone.") }
+                else { Text("Enter your master password to erase Vault from this \(Device.word).") }
             }
             Section {
                 Button("Continue", role: .destructive, action: check).disabled(master.isEmpty).listRowBackground(Ink.row)
@@ -662,7 +681,10 @@ struct EraseProofView: View {
     }
 
     private func check() {
-        do { try store.verifyMaster(master); master = ""; proved() }
-        catch { self.error = error.localizedDescription; master = "" }
+        let pw = master; master = ""
+        Task {
+            do { try await store.verifyMasterAsync(pw); proved() }
+            catch { self.error = error.localizedDescription }
+        }
     }
 }

@@ -23,9 +23,9 @@ enum DashlaneImport {
         case unreadable, nothingFound, encrypted
         var errorDescription: String? {
             switch self {
-            case .unreadable: return "This file is not an export Vault can read."
-            case .nothingFound: return "No items were found in this file."
-            case .encrypted: return "This export is encrypted. Export again as unencrypted JSON or CSV."
+            case .unreadable: return String(localized: "This file is not an export Vault can read.")
+            case .nothingFound: return String(localized: "No items were found in this file.")
+            case .encrypted: return String(localized: "This export is encrypted. Export again as unencrypted JSON or CSV.")
             }
         }
     }

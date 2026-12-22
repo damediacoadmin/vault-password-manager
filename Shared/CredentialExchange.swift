@@ -29,6 +29,7 @@ enum CredentialExchange {
         login.urls = src.scope?.urls.map(\.absoluteString) ?? []
         login.favorite = src.favorite
         login.collection = src.tags.first ?? ""
+        login.tags = VaultItem.tags(from: src.tags.dropFirst().joined(separator: ","))
         if let c = src.created { login.created = c }
         var extra: [VaultItem] = []
         for cred in src.credentials {

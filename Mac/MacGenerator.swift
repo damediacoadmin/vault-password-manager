@@ -29,7 +29,7 @@ struct MacGeneratorWindow: View {
                 .font(.plex(12)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
         }
         .padding(24).frame(width: 440).background(Ink.bg)
-        .preferredColorScheme(.dark).tint(Ink.amber)
+        .vaultAppearance().tint(Ink.amber)
     }
 
     /// Letters in white, digits and symbols in amber, so look-alike characters are easier to tell apart.
@@ -99,8 +99,11 @@ struct MacEraseProof: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(InkButtonStyle(kind: .secondary, height: 36)).frame(width: 100).keyboardShortcut(.cancelAction)
                 Button("Continue") {
-                    do { try store.verifyMaster(master); master = ""; dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proved() } }
-                    catch { self.error = error.localizedDescription; master = "" }
+                    let pw = master; master = ""
+                    Task {
+                        do { try await store.verifyMasterAsync(pw); dismiss(); try? await Task.sleep(nanoseconds: 300_000_000); proved() }
+                        catch { self.error = error.localizedDescription }
+                    }
                 }
                 .buttonStyle(InkButtonStyle(kind: .destructive, height: 36)).frame(width: 110).keyboardShortcut(.defaultAction).disabled(master.isEmpty)
             }

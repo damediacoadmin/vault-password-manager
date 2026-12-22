@@ -78,8 +78,8 @@ struct AutoFillStep: View {
             Image(systemName: status.enabled == true ? "checkmark.circle.fill" : "key.viewfinder")
                 .font(.title3).foregroundStyle(status.enabled == true ? Ink.green : Ink.amber).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(status.enabled == true ? "AutoFill is on" : "Turn on AutoFill").font(.body.weight(.medium)).foregroundStyle(Ink.text)
-                Text(status.enabled == true ? "Vault fills logins in Safari and apps." : "Let Vault fill logins in Safari and apps.")
+                Text(status.enabled == true ? String(localized: "AutoFill is on") : String(localized: "Turn on AutoFill")).font(.body.weight(.medium)).foregroundStyle(Ink.text)
+                Text(status.enabled == true ? String(localized: "Vault fills logins in Safari and apps.") : String(localized: "Let Vault fill logins in Safari and apps."))
                     .font(.subheadline).foregroundStyle(Ink.mid).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
@@ -109,7 +109,7 @@ struct FirstRunView: View {
                     .buttonStyle(InkButtonStyle(kind: .primary))
                 Button(action: addLogin) { Label("Add a Login", systemImage: "plus").frame(maxWidth: .infinity) }
                     .buttonStyle(InkButtonStyle(kind: .accentOutline))
-                Text("Import reads exports from Dashlane, 1Password, Bitwarden, LastPass, Chrome and Apple Passwords, on this iPhone only.")
+                Text("Import reads exports from Dashlane, 1Password, Bitwarden, LastPass, Chrome and Apple Passwords, on this \(Device.word) only.")
                     .font(.footnote).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 AutoFillStep()
                     .padding(16).background(Ink.row, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -119,6 +119,7 @@ struct FirstRunView: View {
             .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
         }
+        .contentMargins(.bottom, 88, for: .scrollContent)
         .background(Ink.bg)
     }
 }

@@ -99,7 +99,7 @@ final class AutoFillModel: ObservableObject {
             let a = try WebAuthn.assert(pk, clientDataHash: s.clientDataHash)
             finishAssertion(ASPasskeyAssertionCredential(userHandle: pk.userHandle, relyingParty: pk.rpID, signature: a.signature,
                                                          clientDataHash: s.clientDataHash, authenticatorData: a.authData, credentialID: pk.credentialID))
-        } catch { self.error = "That passkey could not be used." }
+        } catch { self.error = String(localized: "That passkey could not be used.") }
         store.lock()
     }
 
@@ -119,7 +119,7 @@ final class AutoFillModel: ObservableObject {
             store.addPasskey(pk)
             finishRegistration(ASPasskeyRegistrationCredential(relyingParty: c.rp, clientDataHash: c.clientDataHash,
                                                                credentialID: pk.credentialID, attestationObject: att))
-        } catch { self.error = "The passkey could not be created." }
+        } catch { self.error = String(localized: "The passkey could not be created.") }
         store.lock()
     }
     var cancel: () -> Void = {}
@@ -240,7 +240,7 @@ struct AutoFillView: View {
 
     private var locked: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.create != nil ? "Save a new passkey" : model.saveRequest != nil ? "Save this login" : "Unlock to fill").font(.plex(28, .semibold)).foregroundStyle(Ink.text).padding(.top, 24)
+            Text(model.create != nil ? "Save a new passkey" : model.saveRequest != nil ? String(localized: "Save this login") : String(localized: "Unlock to fill")).font(.plex(28, .semibold)).foregroundStyle(Ink.text).padding(.top, 24)
             Text(model.host).font(.mono(15)).foregroundStyle(Ink.muted)
             if model.needsPassword {
                 SecureField("", text: $master, prompt: Text("Master password").foregroundStyle(Ink.muted))
@@ -397,7 +397,7 @@ struct CreateLoginForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("New login").font(.plex(24, .semibold)).foregroundStyle(Ink.text).padding(.top, 12)
-            field(siteName.isEmpty ? "App or site name (this app did not share it)" : "Name", $title, mono: false)
+            field(siteName.isEmpty ? String(localized: "App or site name (this app did not share it)") : String(localized: "Name"), $title, mono: false)
             field("Username or email", $username, mono: true)
             let chips = model.suggestedUsernames
             if !chips.isEmpty {

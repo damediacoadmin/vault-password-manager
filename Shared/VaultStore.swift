@@ -197,6 +197,7 @@ final class VaultStore: ObservableObject {
 
     func lock() {
         key = nil
+        OpenedFile.clearAll()   // opened copies of files never outlive the unlocked vault
         lastTrashed = nil
         needsNewMaster = false
         payload = VaultPayload()
@@ -260,9 +261,21 @@ final class VaultStore: ObservableObject {
         else { throw VaultError.wrongPassword }
     }
 
+    /// Same check as `verifyMaster`, with the password stretching off the main thread so the screen
+    /// stays responsive. Same wrong-try limits.
+    func verifyMasterAsync(_ master: String) async throws {
+        guard let current = key, state == .unlocked else { throw VaultError.noVault }
+        let env = try loadEnvelope()
+        try Lockout.begin()
+        let unwrapped = try await Task.detached(priority: .userInitiated) { try VaultCrypto.unwrap(env, master: master) }.value
+        Lockout.reset()
+        guard unwrapped.withUnsafeBytes({ Data($0) }) == current.withUnsafeBytes({ Data($0) })
+        else { throw VaultError.wrongPassword }
+    }
+
     func setAutoLock(_ seconds: Int) {
         UserDefaults.standard.set(seconds, forKey: "autoLockSeconds")
-        mutate { $0.autoLockSeconds = seconds }
+        mutate { $0.autoLockSeconds = seconds; $0.autoLockChanged = Date() }
     }
 
     static var autoLockSeconds: Int { UserDefaults.standard.object(forKey: "autoLockSeconds") as? Int ?? 60 }
@@ -374,6 +387,16 @@ final class VaultStore: ObservableObject {
 
     /// Removes one passkey from an item. The site keeps its copy of the public key, so signing in with
     /// that passkey simply stops working; the login's password is not touched.
+    func renamePasskey(_ credentialID: Data, in itemID: UUID, to name: String) {
+        let t = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        mutate { p in
+            guard let i = p.items.firstIndex(where: { $0.id == itemID }),
+                  let k = p.items[i].passkeys?.firstIndex(where: { $0.credentialID == credentialID }) else { return }
+            p.items[i].passkeys?[k].label = t.isEmpty ? nil : t
+            p.items[i].modified = Date()
+        }
+    }
+
     func removePasskey(_ credentialID: Data, from itemID: UUID) {
         mutate { p in
             guard let i = p.items.firstIndex(where: { $0.id == itemID }) else { return }
@@ -460,7 +483,15 @@ final class VaultStore: ObservableObject {
         // Nothing new from the server: no Keychain write.
         guard Sync.fingerprint(next, withLog: true) != Sync.fingerprint(payload, withLog: true) else { return }
         do { try commit(next) } catch { payload = next; lastError = error.localizedDescription }
+        adoptSyncedAutoLock()
         onChange?(payload)
+    }
+
+    /// A Lock After choice made on another iPhone, newer than this one's, takes effect here too.
+    func adoptSyncedAutoLock() {
+        guard payload.autoLockChanged != nil, payload.autoLockSeconds != Self.autoLockSeconds,
+              [0, 60, 300, 900, 3600].contains(payload.autoLockSeconds) else { return }
+        UserDefaults.standard.set(payload.autoLockSeconds, forKey: "autoLockSeconds")
     }
 
     private func mutate(_ f: (inout VaultPayload) -> Void) {
@@ -530,8 +561,13 @@ final class VaultStore: ObservableObject {
     func eraseEverything() {
         VaultKeychain.eraseVault()   // both slots and the slot record, which holds the sync checkpoint
         for k in ["syncCheckpoint", "lockout", "genOptions", "afTrace", "lastPick"] { VaultKeychain.delete(k) }
-        for k in [Sync.versionKey, Sync.enabledKey, Sync.deviceIDKey] { UserDefaults.standard.removeObject(forKey: k) }
+        for k in [Sync.versionKey, Sync.enabledKey, Sync.deviceIDKey, Sync.customServerKey, Sync.signupCodeKey, "autoLockSeconds", SiteIcons.settingKey] {
+            UserDefaults.standard.removeObject(forKey: k)
+        }
         CredentialIdentities.clear()
+        ChunkCache.eraseAll()
+        OpenedFile.clearAll()
+        SiteIcons.shared.forgetAll()
         key = nil; envelope = nil; payload = VaultPayload(); state = .empty; needsNewMaster = false
         base = VaultPayload(); loadedTag = nil; loadedSlot = 0
         VaultChangeSignal.post()
@@ -683,7 +719,7 @@ enum Lockout {
     struct LockedOut: LocalizedError {
         let seconds: Int
         var errorDescription: String? {
-            seconds < 90 ? "Too many wrong tries. Wait \(seconds) seconds." : "Too many wrong tries. Wait \(seconds / 60 + 1) minutes."
+            seconds < 90 ? String(localized: "Too many wrong tries. Wait \(seconds) seconds.") : String(localized: "Too many wrong tries. Wait \(seconds / 60 + 1) minutes.")
         }
     }
 }

@@ -53,3 +53,36 @@ Chrome local storage. The decrypted key stays in Chrome session storage while un
 locks), `alarms` and `offscreen` (clear the clipboard after 60 seconds). The extension has no `tabs`
 or `clipboardRead` permission: the page address comes from each page's own frame, and the clipboard
 is emptied after 60 seconds whatever it holds, since it cannot be read.
+
+## Firefox
+The same code runs in Firefox 128 or later. `node scripts/build-firefox.mjs` makes
+`build/firefox-extension/` and `build/vault-firefox.zip` with a Firefox manifest (add-on ID
+`vault@damediaco.com`, a background page instead of a service worker, no offscreen page).
+
+Loading it:
+- **To try it now (until Firefox quits):** open `about:debugging#/runtime/this-firefox`, click
+  **Load Temporary Add-on**, and pick `build/firefox-extension/manifest.json`.
+- **To keep it:** regular Firefox only keeps signed add-ons. Sign it for free as an unlisted
+  (self-distributed) add-on at addons.mozilla.org (Developer Hub, Submit a New Add-on, "On your own"),
+  upload `build/vault-firefox.zip`, then open the signed `.xpi` it gives back in Firefox. Firefox
+  Developer Edition or Nightly can also keep an unsigned one after setting `xpinstall.signatures.required`
+  to false in `about:config`.
+
+Linking with the iPhone works the same as in Chrome. To use the Vault app on this Mac instead, open
+Vault on the Mac once after installing Firefox, so it can tell Firefox where its helper is. The helper
+only answers when Firefox (checked by Mozilla's code signature) starts it for this add-on ID.
+
+## Safari
+The same code also ships inside the Mac app as a Safari web extension (`Safari/`, target
+`VaultSafari`). Xcode copies this folder into it with a Safari manifest
+(`scripts/build-safari-extension.sh`: a background page instead of a service worker, no offscreen
+page, no Chrome key). It is signed and notarized with the app, so Safari needs no developer setting.
+
+Turning it on: open Vault on the Mac once, then in Safari choose **Settings, Extensions** and tick
+**Vault**. Allow it on the websites you want it to fill (or all websites).
+
+How it connects: Safari sends the extension's messages only to Vault's own extension inside the app.
+That extension is sandboxed and can reach only Vault's app group folder, where the Mac app listens on
+`safari.sock`. The Mac app accepts only a process signed by the same team with the identifier
+`com.damediaco.vault.mac.safari`, then applies the same pairing and rules as for Chrome. Linking
+with the iPhone works the same as in Chrome.

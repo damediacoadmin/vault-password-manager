@@ -57,11 +57,25 @@ final class FieldFormatTests: XCTestCase {
         XCTAssertEqual(FieldFormat.apply("D1234567", label: "Number", kind: .identity, idType: "Driver's license"), "D1234567")
     }
     func testBirthDates() {
-        XCTAssertEqual(FieldFormat.date("4/1/1980"), "04/01/1980")
-        XCTAssertEqual(FieldFormat.date("1980-04-01"), "04/01/1980")
-        XCTAssertEqual(FieldFormat.date("04011980"), "04/01/1980")
-        XCTAssertEqual(FieldFormat.date("4/1/80"), "04/01/1980")
-        XCTAssertEqual(FieldFormat.apply("19800401", label: "Date of birth", kind: .identity), "04/01/1980")
-        XCTAssertEqual(FieldFormat.date("04/0"), "04/0")
+        let us = Locale(identifier: "en_US")
+        XCTAssertEqual(FieldFormat.date("4/1/1980", locale: us), "04/01/1980")
+        XCTAssertEqual(FieldFormat.date("1980-04-01", locale: us), "04/01/1980")
+        XCTAssertEqual(FieldFormat.date("04011980", locale: us), "04/01/1980")
+        XCTAssertEqual(FieldFormat.date("4/1/80", locale: us), "04/01/1980")
+        XCTAssertEqual(FieldFormat.date("04/0", locale: us), "04/0")
+    }
+    /// Spain and Mexico write the day first: 1 April 1980 is 01/04/1980.
+    func testBirthDatesDayFirst() {
+        for id in ["es_ES", "es_MX"] {
+            let es = Locale(identifier: id)
+            XCTAssertTrue(FieldFormat.dayFirst(es), id)
+            XCTAssertEqual(FieldFormat.date("1/4/1980", locale: es), "01/04/1980")
+            XCTAssertEqual(FieldFormat.date("1980-04-01", locale: es), "01/04/1980")
+            XCTAssertEqual(FieldFormat.date("01041980", locale: es), "01/04/1980")
+            XCTAssertEqual(FieldFormat.date("25/12/80", locale: es), "25/12/1980")
+            XCTAssertEqual(FieldFormat.date("12/25/1980", locale: es), "12/25/1980", "no month 25: left alone")
+        }
+        XCTAssertFalse(FieldFormat.dayFirst(Locale(identifier: "en_US")))
+        XCTAssertFalse(FieldFormat.dayFirst(Locale(identifier: "es_US")) && FieldFormat.dayFirst(Locale(identifier: "en_US")))
     }
 }

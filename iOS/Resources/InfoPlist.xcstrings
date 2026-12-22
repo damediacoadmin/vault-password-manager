@@ -1,0 +1,42 @@
+{
+  "sourceLanguage": "en",
+  "version": "1.0",
+  "strings": {
+    "NSCameraUsageDescription": {
+      "comment": "Privacy - Camera Usage Description",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vault uses the camera only to scan two-factor QR codes, payment cards and driver's licenses. It reads them on this device. Nothing is recorded or sent."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vault usa la cámara solo para escanear códigos QR de verificación en dos pasos, tarjetas de pago y permisos de conducir. Los lee en este dispositivo. No se graba ni se envía nada."
+          }
+        }
+      }
+    },
+    "NSFaceIDUsageDescription": {
+      "comment": "Privacy - Face ID Usage Description",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vault uses Face ID to unlock your passwords."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vault usa Face ID para desbloquear tus contraseñas."
+          }
+        }
+      }
+    }
+  }
+}

@@ -153,7 +153,7 @@ final class AIBroker: ObservableObject {
         let item = wasLocked ? nil : match(host)
         if !wasLocked, item == nil {
             let blocked = store.logins(for: host).contains { !$0.aiAllowed }
-            return finish(blocked ? .blocked : .notFound, ["ok": false, "error": blocked ? "The owner set this login to never be shared with AI." : "No login saved for \(host)."])
+            return finish(blocked ? .blocked : .notFound, ["ok": false, "error": blocked ? String(localized: "The owner set this login to never be shared with AI.") : String(localized: "No login saved for \(host).")])
         }
 
         var choice = await ask(Pending(client: client, site: host, reason: reason, item: item, event: event, reveal: reveal))
@@ -260,7 +260,7 @@ final class AIBroker: ObservableObject {
             self.panel = np
             return np
         }()
-        panel.contentView = NSHostingView(rootView: ApprovalCard(broker: self).environmentObject(store).preferredColorScheme(.dark))
+        panel.contentView = NSHostingView(rootView: ApprovalCard(broker: self).environmentObject(store).vaultAppearance())
         if let screen = NSScreen.main?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: screen.maxX - 360, y: screen.maxY - 350))
         }
@@ -278,11 +278,11 @@ struct ApprovalCard: View {
             VStack(alignment: .leading, spacing: 14) {
                 Eyebrow("Request from \(p.client)", color: Ink.amber)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(p.item.map { "\($0.title) login" } ?? "Login for \(p.site)").font(.plex(17, .semibold)).foregroundStyle(Ink.text)
+                    Text(p.item.map { String(localized: "\($0.title) login") } ?? String(localized: "Login for \(p.site)")).font(.plex(17, .semibold)).foregroundStyle(Ink.text)
                     Text(p.item.map { "\($0.username) · \(p.site)" } ?? "\(p.site) · Vault is locked").font(.mono(13)).foregroundStyle(Ink.muted)
                 }
-                Text((p.reason.isEmpty ? "No reason given. " : "Reason given: \"\(p.reason)\" ")
-                     + (p.reveal ? "The password is sent to \(p.client) as text." : "Vault fills it into Chrome. \(p.client) never sees the password."))
+                Text((p.reason.isEmpty ? String(localized: "No reason given. ") : String(localized: "Reason given: \"\(p.reason)\" "))
+                     + (p.reveal ? String(localized: "The password is sent to \(p.client) as text.") : String(localized: "Vault fills it into Chrome. \(p.client) never sees the password.")))
                     .font(.plex(13)).foregroundStyle(p.reveal ? Ink.amber : Ink.mid).fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 8) {
                     Button("Allow once") { broker.answer(.allowedOnce) }.buttonStyle(InkButtonStyle(kind: .primary, height: 38))

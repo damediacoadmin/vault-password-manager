@@ -28,7 +28,13 @@ A free, open-source password manager for iPhone, Mac and Chrome. Logins, passkey
 - Favorites, auto-lock, lockout after repeated wrong master passwords, third-party keyboards blocked on iPhone
 - Create a login straight from AutoFill during sign-up: app name, one-tap usernames from your own list, generated password (iOS 26.2 save and generate requests supported)
 - Chrome extension: fill from a menu under the login box, save new logins, update changed passwords, generate passwords that fill both boxes, two-step sign-ins, 2FA codes
-- Link Chrome to your iPhone by QR code, a 16-character Chrome check code entered on the phone before Face ID, and a phone code typed into Chrome; Chrome then keeps its own end-to-end encrypted copy, or it can use the Mac app instead
+- Link a Mac, Chrome or Firefox to your iPhone by scanning one QR code and checking that both screens show the same 6-digit number (nothing to type); the browser then keeps its own end-to-end encrypted copy, or it can use the Mac app instead
+- Firefox add-on built from the same extension code (`scripts/build-firefox.mjs`)
+- Safari web extension inside the Mac app, using the same extension code and talking to the Mac app over a local socket. Tested: the link between the Mac app and the extension. Not yet tested: filling and saving in real Safari (Safari automation was not set up).
+- Encrypted file attachments (photos and documents), sealed on the device in chunks before upload
+- Light and dark themes, tags, iPad layout
+- English and Spanish (iPhone, iPad, Mac, AutoFill and the browser extensions). The Spanish was written with AI help and checked in the app, but has not been reviewed by a native speaker yet.
+- Your own sync server: point the apps at it in Settings, with an optional sign-up code so only your devices can create vaults (see SETUP.md)
 - Optional AI assistant access on Mac through a local MCP helper, off until you turn it on: Vault fills one login into Chrome per request (the AI never sees the password), Touch ID each time, audit log, no list or export. Reading a password as text is a second switch, also off by default.
 - Mac: a Password Generator window (Option-Command-G) that works while Vault is locked, and Erase Vault from This Mac after Touch ID or the master password
 
@@ -100,13 +106,12 @@ Turning it off anywhere turns it off on every Mac; turning it on only applies to
 
 ## Not built yet
 
-- No Android, Windows or Linux app, and no Firefox or Safari extension.
-- No sharing with other people and no emergency access.
-- No file attachments.
+- No Android, Windows or Linux app.
+- No sharing with other people and no emergency access. A design for shared vaults is in SHARING_DESIGN.md; none of it is built.
+- Field-level merge (keeping two people's edits to different parts of one login) is written and unit-tested but switched off; see SYNC_MERGE_DESIGN.md.
 - Counter-based (HOTP) one-time codes are not supported; they are skipped on import.
 - Passkeys cannot come in from export files (the files do not carry them); the import review lists those sites.
-- No light theme.
-- The Mac app is not notarized yet; the release script does it once you add a notarytool profile.
+- The release script notarizes the Mac app once you add a notarytool profile.
 - No independent security audit.
 
 ## License

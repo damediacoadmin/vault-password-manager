@@ -10,6 +10,10 @@ struct Passkey: Codable, Hashable, Identifiable {
     var userName: String
     var privateKey: Data        // P-256 raw representation
     var created: Date = Date()
+    var label: String? = nil    // your own name for it, like "Work laptop key"
+
+    /// What lists show: your name for it, else the website.
+    var displayName: String { (label?.isEmpty == false ? label : nil) ?? rpID }
 }
 
 /// WebAuthn "authenticator" maths for Vault's passkeys (ES256 only, attestation "none").

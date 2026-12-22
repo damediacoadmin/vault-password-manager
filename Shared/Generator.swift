@@ -100,6 +100,17 @@ enum PasswordGenerator {
         return bits
     }
 
+    /// The master password rule: at least 12 characters and not easy to guess (about 50 bits by the
+    /// estimate above, which a repeated letter, a keyboard row or "password1234" does not reach).
+    static let masterMinBits: Double = 50
+    static func masterOK(_ p: String) -> Bool { p.count >= 12 && entropy(p) >= masterMinBits }
+    /// Why a master password is not accepted yet, or nil when it is.
+    static func masterProblem(_ p: String) -> String? {
+        if p.count < 12 { return "Use at least 12 characters." }
+        if entropy(p) < masterMinBits { return "Too easy to guess. Add another word or two." }
+        return nil
+    }
+
     enum Strength: String { case weak = "Weak", fair = "Fair", strong = "Strong", veryStrong = "Very strong" }
 
     static func strength(_ p: String) -> Strength {

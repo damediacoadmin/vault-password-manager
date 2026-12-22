@@ -23,15 +23,18 @@ struct RootView: View {
 struct GateLayout<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) { content }
-                .frame(maxWidth: 420)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 20)
-                .frame(maxWidth: .infinity)
-                .containerRelativeFrame(.vertical, alignment: .top) { h, _ in h }
+        // At least one screen tall (so the buttons sit at the bottom), and taller when the text is
+        // large: then the screen scrolls instead of cutting text off.
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 0) { content }
+                    .frame(maxWidth: 420)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 20)
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .background(Ink.bg.ignoresSafeArea())
     }
 }
@@ -42,7 +45,7 @@ struct GateField: View {
     @Binding var text: String
     var content: UITextContentType = .password
     var body: some View {
-        SecureField("", text: $text, prompt: Text(prompt).foregroundStyle(Ink.muted))
+        SecureField("", text: $text, prompt: Text(LocalizedStringKey(prompt)).foregroundStyle(Ink.muted))
             .textContentType(content)
             .foregroundStyle(Ink.text)
             .padding(.horizontal, 16).frame(minHeight: 52)
@@ -66,20 +69,21 @@ struct UnlockView: View {
     /// True on short screens (the closed iPhone Duo), where the mark makes way for the keyboard.
     @State private var short = false
     @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GateLayout {
-            SpecBar(left: "VAULT", right: opening ? "OPENING" : "ENCRYPTED")
+            SpecBar(left: "VAULT", right: opening ? String(localized: "Opening").uppercased() : String(localized: "Encrypted").uppercased())
             DialMark(progress: opening ? 1 : 0, lit: Ink.amber, weight: 0.04)
                 .frame(width: focused && short ? 88 : short ? 120 : 176, height: focused && short ? 88 : short ? 120 : 176)
                 .padding(.top, 12)
-                .rotationEffect(.degrees(opening ? 360 : 0))
-                .animation(opening ? .linear(duration: 1.1).repeatForever(autoreverses: false) : .default, value: opening)
-            Text(opening ? "Opening your vault" : "Vault is locked").font(.title.weight(.bold)).foregroundStyle(Ink.text)
+                .rotationEffect(.degrees(opening && !reduceMotion ? 360 : 0))
+                .animation(reduceMotion ? nil : opening ? .linear(duration: 1.1).repeatForever(autoreverses: false) : .default, value: opening)
+            Text(opening ? String(localized: "Opening your vault") : String(localized: "Vault is locked")).font(.title.weight(.bold)).foregroundStyle(Ink.text)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.top, focused && short ? 14 : 28)
             if !(focused && short) || opening {
                 Text(opening ? "Stretching your master password, \(VaultCrypto.defaultIterations.formatted()) rounds."
-                             : "Logins, passkeys, cards and notes, sealed on this iPhone.")
+                             : "Logins, passkeys, cards and notes, sealed on this \(Device.word).")
                     .font(.subheadline).foregroundStyle(Ink.mid).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             }
@@ -99,7 +103,7 @@ struct UnlockView: View {
                     Button("Unlock", action: unlockWithPassword)
                         .buttonStyle(InkButtonStyle(kind: .primary)).disabled(master.isEmpty || opening)
                     Button("Forgot your master password?") { showRecovery = true }
-                        .font(.subheadline).foregroundStyle(Ink.amber).frame(minHeight: 44)
+                        .font(.subheadline).foregroundStyle(Ink.amber).buttonStyle(TextLinkStyle())
                 }
                 .onAppear { focused = true }
             } else {
@@ -110,7 +114,7 @@ struct UnlockView: View {
                     }
                     .buttonStyle(InkButtonStyle(kind: .primary))
                     Button("Use Master Password") { withAnimation(.snappy) { usePassword = true } }
-                        .font(.body).foregroundStyle(Ink.amber).frame(minHeight: 44)
+                        .font(.body).foregroundStyle(Ink.amber).buttonStyle(TextLinkStyle())
                 }
             }
             if !(focused && short) {
@@ -177,11 +181,12 @@ struct SetupView: View {
     @State private var short = false
     /// The welcome dial turns once to fully lit as the screen appears.
     @State private var dialSweep = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum Stage { case welcome, password }
 
     private var working: Bool { step != nil }
-    private var ready: Bool { master.count >= 12 && master == confirm && !working }
+    private var ready: Bool { PasswordGenerator.masterOK(master) && master == confirm && !working }
 
     var body: some View {
         if let code {
@@ -224,21 +229,21 @@ struct SetupView: View {
             HeroDial(short: short) {
                 DialMark(progress: dialSweep, lit: Ink.amber, weight: 0.04)
                     .background(RadialGradient(colors: [Ink.amber.opacity(0.16), .clear], center: .center, startRadius: 0, endRadius: short ? 110 : 160).padding(-60))
-                    .onAppear { withAnimation(.easeInOut(duration: 1.2).delay(0.2)) { dialSweep = 1 } }
+                    .onAppear { if reduceMotion { dialSweep = 1 } else { withAnimation(.easeInOut(duration: 1.2).delay(0.2)) { dialSweep = 1 } } }
             }
-            Text("Every password.\nOne combination.")
+            Text("Every password. One combination.")
                 .font(.largeTitle.weight(.bold)).foregroundStyle(Ink.text)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.top, short ? 20 : 32)
             Text("Logins, passkeys, one-time codes and cards, encrypted on your iPhone. Only your master password or \(VaultCrypto.biometryName()) opens them.")
                 .font(.body).foregroundStyle(Ink.mid).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
             Spacer(minLength: 24)
-            SpecPlate(rows: [("KEPT", "On this iPhone"), ("OPENS WITH", "Password, \(VaultCrypto.biometryName())"),
+            SpecPlate(rows: [("KEPT", "On this \(Device.word)"), ("OPENS WITH", "Password, \(VaultCrypto.biometryName())"),
                              ("CIPHER", "AES-256-GCM"), ("SOURCE", "Open source, MIT")])
             Button("Create Your Vault") { withAnimation(.snappy) { stage = .password } }
                 .buttonStyle(InkButtonStyle(kind: .primary)).padding(.top, 18)
-            Button("Already use Vault? Add this iPhone") { joining = true }
-                .font(.subheadline).foregroundStyle(Ink.amber).frame(minHeight: 44).padding(.top, 6)
+            Button("Already use Vault? Add this \(Device.word)") { joining = true }
+                .font(.subheadline).foregroundStyle(Ink.amber).buttonStyle(TextLinkStyle()).padding(.top, 6)
             RestoreOnSetupButton()
         }
         .sheet(isPresented: $joining) { JoinVaultView(sync: nil) { joining = false } }
@@ -303,11 +308,13 @@ struct SetupView: View {
     }
 
     private var strengthText: String {
-        if master.isEmpty { return "12 CHARACTERS MINIMUM" }
-        let s = PasswordGenerator.strength(master).rawValue.uppercased()
-        if master.count < 12 { return "\(s) · \(12 - master.count) MORE TO GO" }
-        if !confirm.isEmpty && confirm != master { return "\(s) · NOT MATCHING YET" }
-        if confirm == master { return "\(s) · MATCHES" }
+        if master.isEmpty { return String(localized: "12 characters minimum").uppercased() }
+        let raw = PasswordGenerator.strength(master).rawValue
+        let s = Bundle.main.localizedString(forKey: raw, value: raw, table: nil).uppercased()
+        if master.count < 12 { return String(localized: "\(s) · \(12 - master.count) more to go").uppercased() }
+        if !PasswordGenerator.masterOK(master) { return String(localized: "\(s) · too easy to guess").uppercased() }
+        if !confirm.isEmpty && confirm != master { return String(localized: "\(s) · not matching yet").uppercased() }
+        if confirm == master { return String(localized: "\(s) · matches").uppercased() }
         return s
     }
 
@@ -340,7 +347,7 @@ struct SetupView: View {
                 }
             }
             Text("Sealing your vault").font(.title.weight(.bold)).foregroundStyle(Ink.text).padding(.top, short ? 20 : 28)
-            Text("This happens on this iPhone. Nothing leaves it.").font(.subheadline).foregroundStyle(Ink.mid).padding(.top, 6)
+            Text("This happens on this \(Device.word). Nothing leaves it.").font(.subheadline).foregroundStyle(Ink.mid).padding(.top, 6)
                 .padding(.bottom, 28)
             VStack(spacing: 0) {
                 ForEach(steps, id: \.self) { s in
@@ -356,17 +363,17 @@ struct SetupView: View {
 
     private func title(_ s: VaultStore.CreateStep) -> String {
         switch s {
-        case .stretch: return "Stretching your master password"
-        case .enclave: return "Locking the key to this iPhone"
-        case .save: return "Saving the sealed vault"
+        case .stretch: return String(localized: "Stretching your master password")
+        case .enclave: return String(localized: "Locking the key to this \(Device.word)")
+        case .save: return String(localized: "Saving the sealed vault")
         }
     }
 
     private func detail(_ s: VaultStore.CreateStep) -> String {
         switch s {
         case .stretch: return "PBKDF2-SHA256 · \(VaultCrypto.defaultIterations.formatted()) ROUNDS"
-        case .enclave: return "SECURE ENCLAVE · \(VaultCrypto.biometryName().uppercased())"
-        case .save: return "AES-256-GCM · THIS DEVICE ONLY"
+        case .enclave: return String(localized: "SECURE ENCLAVE · \(VaultCrypto.biometryName().uppercased())")
+        case .save: return String(localized: "AES-256-GCM · THIS DEVICE ONLY")
         }
     }
 
@@ -389,6 +396,7 @@ struct WorkStep: View {
     let title: String
     let detail: String
     let state: State
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(spacing: 0) {
             Hairline()
@@ -396,6 +404,8 @@ struct WorkStep: View {
                 Group {
                     switch state {
                     case .done: Image(systemName: "checkmark").font(.footnote.weight(.bold)).foregroundStyle(Ink.amber)
+                    case .now where reduceMotion: DialMark(ticks: 8, lit: Ink.amber, index: nil, showsCenter: false, weight: 0.12)
+                            .frame(width: 14, height: 14)
                     case .now: DialMark(ticks: 8, lit: Ink.amber, index: nil, showsCenter: false, weight: 0.12)
                             .frame(width: 14, height: 14)
                             .phaseAnimator([0.0, 360.0]) { c, a in c.rotationEffect(.degrees(a)) } animation: { a in a == 0 ? nil : .linear(duration: 1.2) }
@@ -404,15 +414,15 @@ struct WorkStep: View {
                 }
                 .frame(width: 16)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.body).foregroundStyle(state == .next ? Ink.muted : Ink.text)
-                    Text(detail).font(.mono(11, .regular, relativeTo: .caption2)).tracking(0.6).foregroundStyle(Ink.muted)
+                    Text(LocalizedStringKey(title)).font(.body).foregroundStyle(state == .next ? Ink.muted : Ink.text).fixedSize(horizontal: false, vertical: true)
+                    Text(LocalizedStringKey(detail)).font(.mono(11, .regular, relativeTo: .caption2)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 12)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityValue(state == .done ? "Done" : state == .now ? "In progress" : "Next")
+        .accessibilityValue(state == .done ? String(localized: "Done") : state == .now ? String(localized: "In progress") : String(localized: "Next"))
     }
 }
 
@@ -426,13 +436,23 @@ struct SpecBar: View {
             if let back {
                 Button(action: back) {
                     Image(systemName: "chevron.left").font(.body.weight(.semibold)).foregroundStyle(Ink.amber)
-                        .frame(width: 32, height: 44, alignment: .leading)
+                        .frame(width: 44, height: 44, alignment: .leading).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Back")
             }
-            Text(left).accessibilityHidden(back != nil)
-            Spacer()
-            Text(right)
+            // Side by side when they fit; at the largest text sizes the right caption moves under the left.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text(LocalizedStringKey(left))
+                    Spacer()
+                    Text(LocalizedStringKey(right))
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(LocalizedStringKey(left))
+                    Text(LocalizedStringKey(right)).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .font(.mono(12, .medium, relativeTo: .caption2)).tracking(1.2).foregroundStyle(Ink.mid)
         .frame(minHeight: 44)
@@ -459,14 +479,13 @@ struct SpecStrip: View {
                 HStack(spacing: 10) {
                     ForEach(Array(items.enumerated()), id: \.offset) { i, t in
                         if i > 0 { Text("·").foregroundStyle(Ink.muted) }
-                        Text(t)
+                        Text(LocalizedStringKey(t)).fixedSize()
                     }
                 }
                 .frame(maxWidth: .infinity)
-                VStack(spacing: 4) { ForEach(items, id: \.self) { Text($0) } }
+                VStack(spacing: 4) { ForEach(items, id: \.self) { Text($0).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true) } }
             }
             .font(.mono(11, .medium, relativeTo: .caption2)).tracking(1).foregroundStyle(Ink.mid)
-            .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
     }
@@ -475,19 +494,20 @@ struct SpecStrip: View {
 /// Two-by-two spec plate: the facts that make Vault worth trusting, stated plainly.
 struct SpecPlate: View {
     let rows: [(String, String)]
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        let cols = [GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0)]
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 0), count: typeSize.isAccessibilitySize ? 1 : 2)
         LazyVGrid(columns: cols, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
                 VStack(alignment: .leading, spacing: 3) {
                     Text(r.0).font(.mono(10, .medium, relativeTo: .caption2)).tracking(1.2).foregroundStyle(Ink.muted)
                     Text(r.1).font(.mono(13, .medium, relativeTo: .footnote)).foregroundStyle(Ink.text)
-                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14).padding(.vertical, 11)
-                .overlay(alignment: .leading) { if i % 2 == 1 { Rectangle().fill(Ink.line).frame(width: 0.5) } }
-                .overlay(alignment: .top) { if i > 1 { Rectangle().fill(Ink.line).frame(height: 0.5) } }
+                .overlay(alignment: .leading) { if i % 2 == 1 && !typeSize.isAccessibilitySize { Rectangle().fill(Ink.line).frame(width: 0.5) } }
+                .overlay(alignment: .top) { if i > (typeSize.isAccessibilitySize ? 0 : 1) { Rectangle().fill(Ink.line).frame(height: 0.5) } }
                 .accessibilityElement(children: .combine)
             }
         }
@@ -506,7 +526,7 @@ struct RecoveryResetView: View {
     @State private var error: String?
     @State private var newCode: String?
 
-    private var valid: Bool { master.count >= 12 && master == confirm }
+    private var valid: Bool { PasswordGenerator.masterOK(master) && master == confirm }
 
     var body: some View {
         if let newCode {
@@ -527,6 +547,8 @@ struct RecoveryResetView: View {
                     GateField(prompt: "Type it again", text: $confirm, content: .newPassword).disabled(working)
                     if !confirm.isEmpty && master != confirm {
                         Text("The two passwords don't match yet.").font(.footnote).foregroundStyle(Ink.muted)
+                    } else if master.count >= 12, let p = PasswordGenerator.masterProblem(master) {
+                        Text(p).font(.footnote).foregroundStyle(Ink.amber)
                     }
                     if let error {
                         Label(error, systemImage: "exclamationmark.circle.fill").font(.subheadline).foregroundStyle(Ink.red)
@@ -534,10 +556,10 @@ struct RecoveryResetView: View {
                 }
                 .padding(.top, 24)
                 Spacer(minLength: 24)
-                Button(working ? "Stretching your new password" : "Continue", action: save)
+                Button(working ? String(localized: "Stretching your new password") : String(localized: "Continue"), action: save)
                     .buttonStyle(InkButtonStyle(kind: .primary)).disabled(!valid || working)
                 Button("Lock Vault") { store.lock() }
-                    .font(.subheadline).foregroundStyle(Ink.amber).frame(minHeight: 44).disabled(working)
+                    .font(.subheadline).foregroundStyle(Ink.amber).buttonStyle(TextLinkStyle()).disabled(working)
             }
             .dismissesKeyboard()
         }
@@ -559,11 +581,12 @@ struct RecoveryKitView: View {
     let code: String
     var step = "STEP 3 OF 3"
     var title = "Save your recovery code"
-    var detail = "The only way back in if you forget your master password. Keep it on paper. Vault shows it once."
+    var detail = String(localized: "The only way back in if you forget your master password. Keep it on paper. Vault shows it once.")
     var done: () -> Void
     @State private var saved = false
     @State private var warned = false
     @State private var sharing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         GateLayout {
@@ -575,11 +598,12 @@ struct RecoveryKitView: View {
                 }
                 .accessibilityLabel("Vault sealed")
             }
-            Text(title).font(.title.weight(.bold)).foregroundStyle(Ink.text).padding(.top, 16)
-            Text(detail)
+            Text(LocalizedStringKey(title)).font(.title.weight(.bold)).foregroundStyle(Ink.text).padding(.top, 16)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Text(LocalizedStringKey(detail))
                 .font(.subheadline).foregroundStyle(Ink.mid).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 12) {
                 ForEach(Array(code.split(separator: "-").map(String.init).enumerated()), id: \.offset) { i, g in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(i + 1)").font(.mono(12, .medium, relativeTo: .caption2)).foregroundStyle(Ink.mid)
@@ -593,20 +617,22 @@ struct RecoveryKitView: View {
             .background(Ink.amberFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Ink.amberLine))
             .textSelection(.enabled)
-            .accessibilityLabel("Recovery code \(code)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Recovery code")
+            .accessibilityValue(Text(code.replacingOccurrences(of: "-", with: ", ")).speechSpellsOutCharacters())
             .padding(.top, 20)
             if warned {
                 // A warning step first: anyone who gets this code can open the vault.
                 VStack(spacing: 8) {
-                    Text("Print it, or save it to Files on this iPhone. Do not send it by message or email, and do not put it in notes or a shared folder. Anyone with this code can open your vault.")
+                    Text("Print it, or save it to Files on this \(Device.word). Do not send it by message or email, and do not put it in notes or a shared folder. Anyone with this code can open your vault.")
                         .font(.footnote).foregroundStyle(Ink.amber).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     Button { sharing = true } label: { Label("Print or Save to Files", systemImage: "printer") }
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Ink.amber).frame(minHeight: 44)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Ink.amber).buttonStyle(TextLinkStyle())
                 }
                 .padding(.top, 4)
             } else {
                 Button { warned = true } label: { Label("Print or save a copy", systemImage: "printer") }
-                    .font(.subheadline.weight(.medium)).foregroundStyle(Ink.amber).frame(minHeight: 44).padding(.top, 4)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Ink.amber).buttonStyle(TextLinkStyle()).padding(.top, 4)
             }
             Spacer(minLength: 12)
             InkToggle(isOn: $saved, label: "I wrote it down")

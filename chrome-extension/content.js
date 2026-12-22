@@ -45,19 +45,29 @@
     return OTP_RE.test(hints(el)) && max <= 10;
   }
 
-  // Login boxes can sit inside open shadow roots (web components). Closed ones stay out of reach.
+  // Login boxes can sit inside shadow roots (web components), open or closed. Extensions may look
+  // inside closed ones (Chrome: chrome.dom.openOrClosedShadowRoot; Firefox: openOrClosedShadowRoot).
+  // Vault's own button and menu hosts are skipped.
+  function shadowOf(el) {
+    if (el.shadowRoot) return el.shadowRoot;
+    if (el.localName.startsWith("vault-")) return null;
+    try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? el.openOrClosedShadowRoot ?? null; }
+    catch { return null; }
+  }
   function allInputs(root) {
     const out = [...root.querySelectorAll("input")];
-    for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...allInputs(el.shadowRoot));
+    for (const el of root.querySelectorAll("*")) { const r = shadowOf(el); if (r) out.push(...allInputs(r)); }
     return out;
   }
-  // The element an event really started on, inside open shadow roots too.
-  const origin = (e) => (e.composedPath?.()[0] instanceof Element ? e.composedPath()[0] : e.target);
-  function deepActive() {
-    let a = document.activeElement;
-    while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
-    return a;
+  // Follow focus down through shadow roots to the element that really has it.
+  function inward(el) {
+    let r;
+    while (el instanceof Element && !(el instanceof HTMLInputElement) && (r = shadowOf(el)) && r.activeElement) el = r.activeElement;
+    return el;
   }
+  // The element an event really started on. A closed root reports only its host, so look inside it.
+  const origin = (e) => inward(e.composedPath?.()[0] instanceof Element ? e.composedPath()[0] : e.target);
+  const deepActive = () => inward(document.activeElement);
 
   function scopeOf(el) {
     const root = el.getRootNode?.();
@@ -173,7 +183,7 @@
       button{all:unset;cursor:pointer;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:#0B0C0E;box-shadow:0 0 0 1px #5C4320}
       button:hover{box-shadow:0 0 0 1.5px #F2A541}
       svg{display:block}
-    </style><button title="Fill with Vault" aria-label="Fill with Vault"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+    </style><button title="${T("Fill with Vault")}" aria-label="${T("Fill with Vault")}"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
       <circle cx="6" cy="6" r="4.6" stroke="#F2A541" stroke-width="1.4"/><path d="M6 6 L6 2.6" stroke="#F2A541" stroke-width="1.4" stroke-linecap="round"/></svg></button>`;
     root.querySelector("button").addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); dismissed.delete(el); openMenu(el, true); });
     document.documentElement.appendChild(host);

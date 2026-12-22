@@ -19,19 +19,29 @@ let testMode: Bool = {
 }()
 
 /// True when the process that started us is signed by Google (Chrome or one of its helpers).
-func startedByChrome() -> Bool {
+func startedByChrome() -> Bool { parentSigned(by: googleTeam) }
+
+/// Firefox starts a native host with the path of its manifest and the extension's ID.
+let firefoxID = "vault@damediaco.com"
+let mozillaTeam = "43AQ936H96"
+
+/// True when the process that started us is signed by Mozilla (Firefox).
+func startedByFirefox() -> Bool { parentSigned(by: mozillaTeam) }
+
+func parentSigned(by team: String) -> Bool {
     let pid = getppid()
     var code: SecCode?
     guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary, [], &code) == errSecSuccess,
           let code else { return false }
     var req: SecRequirement?
-    let text = "anchor apple generic and certificate leaf[subject.OU] = \"\(googleTeam)\""
+    let text = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
     guard SecRequirementCreateWithString(text as CFString, [], &req) == errSecSuccess, let req else { return false }
     return SecCodeCheckValidity(code, [], req) == errSecSuccess
 }
 
 let origin = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("chrome-extension://") }) ?? ""
-let fromChrome = allowedOrigins.contains(origin) && startedByChrome()
+let fromChrome = (allowedOrigins.contains(origin) && startedByChrome())
+    || (CommandLine.arguments.dropFirst().contains(firefoxID) && startedByFirefox())
 
 func readExactly(_ n: Int) -> Data? {
     var data = Data(capacity: n)

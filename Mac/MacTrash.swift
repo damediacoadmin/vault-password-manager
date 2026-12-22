@@ -35,7 +35,7 @@ struct MacTrash: View {
             .padding(32)
         }
         .frame(maxWidth: .infinity)
-        .confirmationDialog("Delete \(items.count) item\(items.count == 1 ? "" : "s") for good?", isPresented: $confirmEmpty) {
+        .confirmationDialog(String(AttributedString(localized: "Delete ^[\(items.count) item](inflect: true) for good?").characters), isPresented: $confirmEmpty) {
             Button("Empty Trash", role: .destructive) { store.emptyTrash() }
         } message: { Text("This cannot be undone.") }
         .confirmationDialog("Delete \(deleting?.displayName ?? "this item") for good?",

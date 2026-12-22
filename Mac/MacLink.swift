@@ -89,7 +89,7 @@ struct MacLinkView: View {
     private func waitingRow(_ text: String) -> some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(text).font(.plex(12)).foregroundStyle(Ink.muted)
+            Text(LocalizedStringKey(text)).font(.plex(12)).foregroundStyle(Ink.muted)
         }
     }
 
@@ -165,7 +165,7 @@ struct MacLinkView: View {
         while !Task.isCancelled, requester === r {
             // An iPhone said hello but never finished: show a fresh code rather than wait forever.
             if let t = answeredAt, r.number == nil, Date().timeIntervalSince(t) > 75 {
-                LinkTrace.add("iPhone stopped answering; new code"); start(); error = "Your iPhone stopped before finishing. Scan this new code."; return
+                LinkTrace.add("iPhone stopped answering; new code"); start(); error = String(localized: "Your iPhone stopped before finishing. Scan this new code."); return
             }
             // Swap in a fresh code shortly before this one expires, while no iPhone has answered.
             if !r.answered, Date().timeIntervalSince(r.started) > DeviceLink.lifetime - 20 { start(); refreshed = true; return }

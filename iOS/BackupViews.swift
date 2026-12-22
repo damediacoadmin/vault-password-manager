@@ -14,13 +14,16 @@ struct BackupSection: View {
     var body: some View {
         Section {
             Button {
-                do { backup = ExportFile(data: try store.makeBackup()); savingBackup = true; message = nil }
-                catch { message = error.localizedDescription }
+                Task {
+                    // Files live apart from the vault: fetch any this device has not downloaded yet.
+                    do { try await Sync.downloadAllFiles(store: store); backup = ExportFile(data: try store.makeBackup()); savingBackup = true; message = nil }
+                    catch { message = error.localizedDescription }
+                }
             } label: { rowLabel("Back Up Vault", "lock.doc") }
             .listRowBackground(Ink.row)
             .fileExporter(isPresented: $savingBackup, document: backup, contentType: VaultBackup.contentType,
                           defaultFilename: VaultBackup.filename("Vault backup", ext: VaultBackup.fileExtension)) { res in
-                if case .failure(let e) = res { message = e.localizedDescription } else { message = "Backup saved. It opens only with your master password or recovery code." }
+                if case .failure(let e) = res { message = e.localizedDescription } else { message = String(localized: "Backup saved. It opens only with your master password or recovery code.") }
                 backup = nil
             }
             Button { choosingRestore = true } label: { rowLabel("Restore from Backup", "arrow.counterclockwise") }
@@ -36,7 +39,7 @@ struct BackupSection: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 if let message { Text(message).foregroundStyle(Ink.amber) }
-                Text("A backup is one encrypted file. Keep it somewhere other than this iPhone. Restoring merges it into your vault; nothing is replaced or doubled.")
+                Text("A backup is one encrypted file. Keep it somewhere other than this \(Device.word). Restoring merges it into your vault; nothing is replaced or doubled.")
             }
         }
         .sheet(item: $restoreData) { box in NavigationStack { RestoreBackupView(data: box.data) { restoreData = nil } } }
@@ -46,7 +49,7 @@ struct BackupSection: View {
     private func rowLabel(_ title: String, _ symbol: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol).foregroundStyle(Ink.amber).frame(width: 24)
-            Text(title).foregroundStyle(Ink.text)
+            Text(LocalizedStringKey(title)).foregroundStyle(Ink.text)
             Spacer()
         }
         .contentShape(Rectangle())
@@ -93,11 +96,11 @@ struct RestoreBackupView: View {
                     if let error { Text(error).foregroundStyle(Ink.red) }
                     Text(store.state == .unlocked
                          ? "Use the master password or recovery code that was in use when this backup was made. Its items are merged into your vault: newer edits win and nothing is doubled."
-                         : "Use the master password or recovery code that was in use when this backup was made. It becomes the vault on this iPhone.")
+                         : "Use the master password or recovery code that was in use when this backup was made. It becomes the vault on this \(Device.word).")
                 }
             }
             Section {
-                Button(working ? "Opening the backup" : "Restore", action: restore)
+                Button(working ? String(localized: "Opening the backup") : String(localized: "Restore"), action: restore)
                     .buttonStyle(InkButtonStyle(kind: .primary)).disabled(secret.isEmpty || working)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
@@ -144,10 +147,10 @@ struct PlainExportView: View {
                 Toggle("I understand", isOn: $understood).listRowBackground(Ink.row)
             }
             Section {
-                Picker("Format", selection: $kind) { ForEach(Kind.allCases) { Text($0.rawValue).tag($0) } }
+                Picker("Format", selection: $kind) { ForEach(Kind.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }
                     .listRowBackground(Ink.row)
             } footer: {
-                Text(kind == .csv ? "Logins only, with the columns most password managers and browsers import." : "Every item, including cards, notes, one-time code secrets and passkeys.")
+                Text(kind == .csv ? String(localized: "Logins only, with the columns most password managers and browsers import.") : String(localized: "Every item, including cards, notes, one-time code secrets and passkeys."))
             }
             Section {
                 SecureField("Master password", text: $master).textContentType(.password).listRowBackground(Ink.row)
@@ -176,9 +179,9 @@ struct PlainExportView: View {
         error = nil
         if viaMaster {
             let pw = master; master = ""
-            do { try store.verifyMaster(pw) } catch { self.error = error.localizedDescription; return }
+            do { try await store.verifyMasterAsync(pw) } catch { self.error = error.localizedDescription; return }
         } else {
-            guard await ExportAuth.confirm(reason: "Export your vault without encryption") else { error = "Not confirmed. Nothing was exported."; return }
+            guard await ExportAuth.confirm(reason: "Export your vault without encryption") else { error = String(localized: "Not confirmed. Nothing was exported."); return }
         }
         do {
             file = ExportFile(data: kind == .csv ? PlainExport.csv(store.payload) : try PlainExport.json(store.payload))
@@ -196,7 +199,7 @@ struct RestoreOnSetupButton: View {
     var body: some View {
         VStack(spacing: 4) {
             Button("Restore from a Backup") { choosing = true }
-                .font(.subheadline).foregroundStyle(Ink.amber).frame(minHeight: 44)
+                .font(.subheadline).foregroundStyle(Ink.amber).buttonStyle(TextLinkStyle())
             if let error { Text(error).font(.footnote).foregroundStyle(Ink.red) }
         }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [VaultBackup.contentType, .json, .data]) { res in

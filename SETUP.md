@@ -73,6 +73,19 @@ cd ..
 
 Your sync URL is now `https://<your domain>/vault-sync/`. The server only ever stores encrypted data.
 
+**Optional: a sign-up code.** Anyone who knows your server's address can store an (encrypted)
+vault on it. To allow only your own devices to create vaults, set a code:
+
+```
+cd sync-worker
+npx wrangler secret put SIGNUP_CODE -c wrangler.local.jsonc
+cd ..
+```
+
+Then on each device, while sync is off, enter the same code under Settings, Sync Server, Sign-up
+code. Vaults that already exist keep syncing without it; the code is needed only to create a new
+vault (first sync, or after changing the vault key). Delete the secret to turn it off again.
+
 ## 4. Point the apps at it
 
 ```

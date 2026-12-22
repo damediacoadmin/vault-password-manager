@@ -6,23 +6,23 @@ enum ItemKind: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .login: return "Logins"
-        case .card: return "Cards"
-        case .bank: return "Bank accounts"
-        case .identity: return "IDs"
-        case .note: return "Notes"
-        case .personal: return "Personal info"
+        case .login: return String(localized: "Logins")
+        case .card: return String(localized: "Cards")
+        case .bank: return String(localized: "Bank accounts")
+        case .identity: return String(localized: "IDs")
+        case .note: return String(localized: "Notes")
+        case .personal: return String(localized: "Personal info")
         }
     }
 
     var singular: String {
         switch self {
-        case .login: return "Login"
-        case .card: return "Card"
-        case .bank: return "Bank account"
-        case .identity: return "ID"
-        case .note: return "Secure note"
-        case .personal: return "Personal info"
+        case .login: return String(localized: "Login")
+        case .card: return String(localized: "Card")
+        case .bank: return String(localized: "Bank account")
+        case .identity: return String(localized: "ID")
+        case .note: return String(localized: "Secure note")
+        case .personal: return String(localized: "Personal info")
         }
     }
 
@@ -68,6 +68,9 @@ struct VaultItem: Codable, Identifiable, Hashable {
     /// When it was moved to the Trash. Trashed items are hidden everywhere except the Trash and are
     /// deleted for good after `VaultItem.trashDays`. Optional, so vaults saved before the Trash still open.
     var trashed: Date? = nil
+    /// Sealed photos and files (see Attachments.swift). Optional, so older vaults still open.
+    var attachments: [Attachment]? = nil
+    var tags: [String]? = nil       // any number of labels, alongside the one collection
 
     static let trashDays: Double = 30
 
@@ -81,6 +84,12 @@ struct VaultItem: Codable, Identifiable, Hashable {
 
         init(id: UUID = UUID(), label: String, value: String, secret: Bool = false) {
             self.id = id; self.label = label; self.value = value; self.secret = secret
+        }
+
+        /// The label in the reader's language. Built-in labels ("Number", "Expires") are stored in
+        /// English so matching and sync stay the same on every device; only the display changes.
+        var displayLabel: String {
+            label.isEmpty ? String(localized: "Field") : Bundle.main.localizedString(forKey: label, value: label, table: nil)
         }
 
         /// Older or hand-made payloads may leave out the id or the secret flag.
@@ -97,6 +106,24 @@ struct VaultItem: Codable, Identifiable, Hashable {
     static let historyLimit = 20
 
     var primaryHost: String? { urls.compactMap(Domain.host(from:)).first }
+
+    /// The collection and every tag, trimmed, without repeats (case ignored), in the order given.
+    var labels: [String] {
+        var seen = Set<String>(), out: [String] = []
+        for l in [collection] + (tags ?? []) {
+            let t = l.trimmingCharacters(in: .whitespaces)
+            if !t.isEmpty, seen.insert(t.lowercased()).inserted { out.append(t) }
+        }
+        return out
+    }
+
+    /// Tags typed as one line, split on commas: "work, travel" becomes ["work", "travel"].
+    static func tags(from line: String) -> [String]? {
+        var seen = Set<String>()
+        let list = line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#")) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        return list.isEmpty ? nil : Array(list.prefix(20).map { String($0.prefix(40)) })
+    }
 
     /// Friendly name for lists: "google.com" or "accounts.google.com" titles become "Google".
     var displayName: String {
@@ -186,12 +213,12 @@ struct AIEvent: Codable, Identifiable, Hashable {
         if shown { return "Password shown" }
         switch result {
         case .waiting: return "Waiting"
-        case .allowedOnce: return "Allowed once"
-        case .allowedWindow: return "Site, few minutes"
-        case .denied: return "Denied by you"
+        case .allowedOnce: return String(localized: "Allowed once")
+        case .allowedWindow: return String(localized: "Site, few minutes")
+        case .denied: return String(localized: "Denied by you")
         case .blocked: return "Blocked"
-        case .notFound: return "No match"
-        case .rateLimited: return "Paused, too many"
+        case .notFound: return String(localized: "No match")
+        case .rateLimited: return String(localized: "Paused, too many")
         }
     }
 }
@@ -206,11 +233,27 @@ struct VaultPayload: Codable {
     var aiEnabledChanged: Date? = nil     // when it last changed, so the newest choice syncs
     var masterChanged: Date? = nil        // last master password change or reset on any device; a linked
                                           // Chrome then drops its master-password unlock until linked again
-    var autoLockSeconds: Int = 60
+    var autoLockSeconds: Int = 60         // the iPhone's Lock After choice (the Mac keeps its own)
+    var autoLockChanged: Date? = nil      // when it last changed, so the newest choice reaches every iPhone
     var deleted: [String: Date]? = nil      // tombstones so deletions sync
     var devices: [SyncedDevice]? = nil     // devices that share this vault
     var quickUsernames: [String]? = nil   // your own emails and usernames, offered as one-tap chips
     var quickUsernamesChanged: Date? = nil
+}
+
+extension VaultPayload {
+    /// The newest moment anything in this sealed copy changed, and the device seen most recently.
+    /// Both come from inside the encrypted payload, so a sync server cannot change them; it can only
+    /// hand over an older copy, which then shows an older date. Shown before a recovery-code join.
+    var lastChange: (at: Date, device: String?)? {
+        var dates: [Date] = items.map(\.modified) + items.compactMap(\.trashed)
+        dates += (deleted ?? [:]).values
+        dates += [masterChanged, aiEnabledChanged, quickUsernamesChanged, autoLockChanged].compactMap { $0 }
+        let newestDevice = (devices ?? []).max { $0.lastSeen < $1.lastSeen }
+        if let d = newestDevice { dates.append(d.lastSeen) }
+        guard let at = dates.max() else { return nil }
+        return (at, newestDevice?.name)
+    }
 }
 
 struct SyncedDevice: Codable, Hashable, Identifiable {
@@ -257,7 +300,7 @@ extension VaultItem {
     var hasContent: Bool {
         let filled = { (s: String) in !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return filled(title) || filled(username) || filled(password) || urls.contains(where: filled) || filled(otp)
-            || filled(notes) || fields.contains { filled($0.value) } || !(passkeys ?? []).isEmpty
+            || filled(notes) || fields.contains { filled($0.value) } || !(passkeys ?? []).isEmpty || !files.isEmpty
     }
 
     /// What an edit screen would save, with the password, websites and app links kept apart while editing.
@@ -274,6 +317,23 @@ extension VaultItem {
 
     static func editDraft(_ item: VaultItem) -> VaultItem {
         editDraft(item, password: item.password, websites: EditableURL.rows(for: item).map(\.text), apps: item.appURLs)
+    }
+
+    /// What Save stores, the same on iPhone and Mac: the new password goes through `setPassword` (so the
+    /// old one joins the history), websites and app links are joined, a login without a title takes the
+    /// site's name, fields are formatted and empty ones dropped.
+    static func finishedEdit(_ item: VaultItem, password: String, websites: [String], apps: [String]) -> VaultItem {
+        var it = item
+        if it.kind == .login {
+            it.setPassword(password)
+            it.urls = combinedURLs(websites: websites, apps: apps)
+            let first = it.websiteURLs.first ?? ""
+            if it.title.isEmpty { it.title = Domain.host(from: first).map(Domain.base) ?? first }
+        }
+        it.fields = it.formattedFields.filter { !$0.value.isEmpty }
+        it.tags = it.tags.flatMap { VaultItem.tags(from: $0.joined(separator: ",")) }
+        it.collection = it.collection.trimmingCharacters(in: .whitespaces)
+        return it
     }
 }
 
@@ -302,5 +362,7 @@ extension VaultItem {
         history = try c.decodeIfPresent([PasswordChange].self, forKey: .history) ?? []
         passkeys = try c.decodeIfPresent([Passkey].self, forKey: .passkeys)
         trashed = try c.decodeIfPresent(Date.self, forKey: .trashed)
+        attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags)
     }
 }

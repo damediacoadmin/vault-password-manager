@@ -12,6 +12,7 @@ import Foundation
 ///   -stage S        with -fresh: open setup at password, sealing or kit (sealing and kit are frozen mockups of the real screens)
 ///   -empty          with -demo: an unlocked vault with no items (the first-run home screen)
 ///   -nocover        never show the privacy cover, so simctl screenshots work
+///   -demoCount N    with -demo: add N more made-up items (speed tests)
 enum DemoSeed {
     static var args: [String] { ProcessInfo.processInfo.arguments }
     static func value(_ flag: String) -> String? {
@@ -45,6 +46,7 @@ enum DemoSeed {
         items.append(VaultItem(title: "0.1", username: "admin", password: "admin", urls: ["10.0.0.1"]))
         items.append(VaultItem(kind: .card, title: "Visa Business", fields: [.init(label: "Number", value: "4111111111114021", secret: true), .init(label: "Expires", value: "04/29")], lastUsed: Date().addingTimeInterval(-7200)))
         items.append(VaultItem(kind: .note, title: "Wi-Fi at the office", notes: "Network: Studio\nPassword: in the drawer"))
+        if let n = value("-demoCount").flatMap(Int.init), n > 0 { items += PerfProbe.items(n) }
         store.add(items)
         if args.contains("-locked") { store.lock() }
         if args.contains("-recovered"), let code { store.lock(); try? store.unlock(recoveryCode: code) }

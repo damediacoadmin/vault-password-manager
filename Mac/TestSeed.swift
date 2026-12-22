@@ -19,6 +19,15 @@ enum TestSeed {
         case "release": Clipboard.board.releaseGlobally(); exit(0)
         default: break
         }
+        if let n = ProcessInfo.processInfo.environment["VAULT_TEST_PERF"].flatMap(Int.init) {
+            NSApp.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                do { for (name, v) in try await PerfProbe.run(count: n) { print(String(format: "PERF %@: %.1f", name, v)) } }
+                catch { print("PERF failed: \(error)") }
+                fflush(stdout); exit(0)
+            }
+            return
+        }
         if ProcessInfo.processInfo.environment["VAULT_TEST_CLEANUP"] == "1" {
             store.eraseEverything()
             for k in ["browserPairs", "genOptions", "lockout", "afTrace"] { VaultKeychain.delete(k) }
@@ -84,6 +93,8 @@ enum TestSeed {
             VaultItem(title: "Private bank", username: "bank@example.com", password: "never-Share-This-9", urls: ["bank.test"], aiAllowed: false),
         ])
         store.setQuickUsernames(["dave@example.com", "work@example.com"])
+        if env["VAULT_TEST_A11Y"] == "1" { act { await MacA11yProbe.run(store) }; return }
+        if env["VAULT_TEST_MAC_FLOWS"] == "1" { act { await MacFlowProbe.run(store) }; return }
         if env["VAULT_TEST_SYNC"] == "1" { act { try await upload(store); print("UPLOADED \(Sync.vaultID(store.syncKey!))");
             print("TEST_TOKEN \(Sync.token(store.syncKey!))");
             if let recovery { print("RECOVERY \(recovery)") } }; return }

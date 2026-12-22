@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1 (build 13)
+
+- Safari web extension inside the Mac app, built from the same extension code as Chrome and Firefox. It talks to the Mac app over a socket in the app's group folder that only Vault's own signed Safari extension may use. Turn it on in Safari Settings, Extensions. Filling in real Safari has not been tested yet.
+- Spanish for iPhone, iPad, Mac, AutoFill and the browser extensions. Dates of birth follow the region (day first in Spain and Mexico). Counts agree in number ("1 elemento", "11 elementos"). Not yet reviewed by a native speaker.
+- Mac accessibility: every field and control on the main Mac screens has a name VoiceOver can read, checked by an off-screen test; new Mac screen tests for add, edit, trash and restore, import and erase.
+- Sync server: optional sign-up code (`SIGNUP_CODE` secret) so only devices that know it can create a vault on a self-hosted server. Off by default.
+- Designs only, nothing built: shared vaults (SHARING_DESIGN.md) and the switch-on plan for field-level merge (SYNC_MERGE_DESIGN.md).
+
+## 1.1 (build 12)
+
+- Encrypted file attachments, sealed on the device in chunks before they reach the sync server.
+- Firefox add-on, light theme, tags, iPad layout, your own sync server address in Settings.
+- A synced vault nobody has used for 400 days is removed from the server.
+- Accessibility fixes on iPhone and iPad found by automated audits.
+
 ## 1.1 (build 11), Chrome extension 1.4.0
 
 - Linking Chrome needs no typing either. Click the Vault button in Chrome, then Link with iPhone, and scan the code with the iPhone. Both show the same 6-digit number; tap They Match, Link with Face ID on the iPhone and click They Match in the popup. The typed codes are under Other ways to link. Reload the extension in Chrome after updating.

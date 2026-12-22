@@ -87,6 +87,15 @@ xcodebuild -project Vault.xcodeproj -scheme VaultMac -configuration Debug -deriv
   > "$WORK/mac-build.log" 2>&1
 result mac-build $?
 
+export VAULT_TEST_APP="$APP"
+if [ -n "${VAULT_UI_SIM:-}" ]; then
+  note "iPhone screen tests (build)"
+  export VAULT_UI_DD="$ROOT/build/test-all-ui-dd"
+  xcodebuild build-for-testing -project Vault.xcodeproj -scheme VaultUI -destination "id=$VAULT_UI_SIM" \
+    -derivedDataPath "$VAULT_UI_DD" "${AUTH[@]}" > "$WORK/ui-build.log" 2>&1
+  result ui-build $?
+fi
+
 note "End-to-end tests"
 CHROME_OK=1; CHROME_WHY=""
 if [ -z "${CFT:-}" ] || [ ! -x "${CFT:-}" ]; then CHROME_OK=0; CHROME_WHY="set CFT to a Chrome for Testing binary"; fi
@@ -97,23 +106,31 @@ if [ ! -e e2e/node_modules/playwright-core ]; then
     CHROME_OK=0; CHROME_WHY="set PLAYWRIGHT_MODULES to a node_modules folder with playwright-core"
   fi
 fi
+FIREFOX_BIN="${FIREFOX:-/Applications/Firefox.app/Contents/MacOS/firefox}"
+[ -x "$FIREFOX_BIN" ] && node scripts/build-firefox.mjs > "$WORK/firefox-build.log" 2>&1
 for t in e2e/*_test.py e2e/*_test.mjs; do
   n=$(basename "$t")
+  if grep -q "launchFirefox" "$t" && [ ! -x "$FIREFOX_BIN" ]; then skip "$n" "Firefox is not installed (set FIREFOX to its binary)"; continue; fi
   if grep -q "CFT" "$t" && [ "$CHROME_OK" -eq 0 ]; then skip "$n" "$CHROME_WHY"; continue; fi
   if grep -q "security-audit-dd" "$t" && [ ! -x "$APP" ]; then skip "$n" "the Debug Mac app did not build"; continue; fi
   if grep -q "VAULT_UI_SIM" "$t" && [ -z "${VAULT_UI_SIM:-}" ]; then skip "$n" "set VAULT_UI_SIM to a booted iOS 27.0 simulator for the iPhone screen tests"; continue; fi
   cleanup_vault
   # The worker allows 60 new link codes an hour from one address, and the link tests together use
   # more than that. Give each test that makes links (or checks the limits) a fresh local worker.
-  if [ -n "$WRANGLER_PID" ] && grep -qE "link|worker_size|worker_limits" <<<"$n"; then
+  # The expiry test needs a worker with a short "unused" time; the test after it gets a normal one again.
+  # The sign-up test needs a worker that asks for a sign-up code.
+  VARS=""; grep -q "worker_expiry" <<<"$n" && VARS="--var TEST_UNUSED_MS:8000"
+  grep -q "worker_signup" <<<"$n" && VARS="--var SIGNUP_CODE:test-signup-code"
+  if [ -n "$WRANGLER_PID" ] && { grep -qE "link|worker_size|worker_limits|worker_expiry|worker_signup" <<<"$n" || [ "${PREV:-}" = expiry ]; }; then
     kill "$WRANGLER_PID" 2>/dev/null; pkill -f "wrangler dev --local --port 8787 --persist-to $WORK" 2>/dev/null
     pkill -f "workerd.*$WORK" 2>/dev/null
     for _ in $(seq 1 20); do curl -s -o /dev/null "http://127.0.0.1:8787/" || break; sleep 1; done
     rm -rf "$WORK/wrangler-state"
-    (cd sync-worker && npx --yes wrangler dev --local --port 8787 --persist-to "$WORK/wrangler-state" > "$WORK/wrangler.log" 2>&1) &
+    (cd sync-worker && npx --yes wrangler dev --local --port 8787 --persist-to "$WORK/wrangler-state" $VARS > "$WORK/wrangler.log" 2>&1) &
     WRANGLER_PID=$!
     for _ in $(seq 1 60); do curl -s -o /dev/null "http://127.0.0.1:8787/" && break; sleep 1; done
   fi
+  PREV=""; [ -n "$VARS" ] && PREV=expiry
   case "$t" in
     *.py) VAULT_TEST_MODE=1 VAULT_TEST_SYNC_URL="$SYNC_URL" python3 "$t" > "$WORK/$n.log" 2>&1 ;;
     *) VAULT_TEST_MODE=1 VAULT_TEST_SYNC_URL="$SYNC_URL" node "$t" > "$WORK/$n.log" 2>&1 ;;

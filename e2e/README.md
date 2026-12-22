@@ -24,6 +24,11 @@ Build first: `xcodebuild -project Vault.xcodeproj -scheme VaultMac -configuratio
   own local worker, and lists what it skipped and why.
 - `node e2e/security_chrome_site_test.mjs`: iPhone mode 2FA codes only for the page's own site; popup copy
   on a new tab or a non-https page asks for the master password. Mocked, no network.
+- `node scripts/build-firefox.mjs && node e2e/firefox_iphone_link_test.mjs`: the Firefox build, in a throwaway
+  Firefox profile (add-on loaded temporarily over WebDriver BiDi, no driver download): QR link with the Debug Mac
+  app as the iPhone, fill, generate, save, update, lock, wrong and right master password. Needs the local worker.
+- `node e2e/security_worker_files_test.mjs`: sealed file chunks on the worker: only the vault's own devices,
+  written once, size limit, list, delete, and gone when the vault is retired. Needs the local worker.
 - `CFT=<Chrome for Testing binary> node e2e/chrome_iphone_link_test.mjs`: link Chrome by QR code
   (the Debug Mac app plays the iPhone) against a local worker on port 8787: sync both ways, lock, unlock.
 
@@ -59,3 +64,21 @@ unusable code, a sync code on the link screen, Join a vault and the authenticato
 
     xcodebuild build-for-testing -scheme VaultUI -destination id=$SIM -derivedDataPath build/link-dd
     VAULT_TEST_APP=<Debug Mac Vault binary> VAULT_UI_SIM=$SIM node e2e/ui_link_flow_test.mjs
+
+## Unused vaults expire (worker)
+
+`security_worker_expiry_test.mjs` checks that a vault nobody uses is deleted with its files, and that
+a vault in use stays. It needs the worker started with a short "unused" time instead of 400 days:
+
+```bash
+cd sync-worker && npx wrangler dev --local --port 8787 --var TEST_UNUSED_MS:8000
+```
+
+## Sign-up code (worker)
+
+`security_worker_signup_test.mjs` checks that, with a sign-up code set, a new vault needs the code
+and an existing vault keeps syncing without it. Start the worker with a code first:
+
+```bash
+cd sync-worker && npx wrangler dev --local --port 8787 --var SIGNUP_CODE:test-signup-code
+```

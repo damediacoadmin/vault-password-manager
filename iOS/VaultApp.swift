@@ -42,7 +42,7 @@ struct VaultApp: App {
                 .onChange(of: store.state) { _, s in if s == .unlocked { CredentialIdentities.sync(store.items); Task { await sync.syncNow() } } }
                 .tint(Ink.amber)
                 .toggleStyle(InkSwitchStyle())
-                .preferredColorScheme(.dark)
+                .vaultAppearance()
                 .receivesCredentialExchange()
                 .overlay { if showCover { PrivacyCover() } }
                 .onAppear {
@@ -144,7 +144,7 @@ struct InkSearch: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(Ink.muted).font(.system(size: 15))
-            TextField("", text: $text, prompt: Text(prompt).foregroundStyle(Ink.muted))
+            TextField("", text: $text, prompt: Text(LocalizedStringKey(prompt)).foregroundStyle(Ink.muted))
                 .font(.plex(16)).foregroundStyle(Ink.text)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
             if !text.isEmpty {
